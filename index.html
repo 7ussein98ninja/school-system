@@ -339,7 +339,7 @@
                 <input id="setSchoolName" type="text" placeholder="مدرسة المستقبل الابتدائية" />
               </div>
               <div class="alert alert-info">
-                الصور مضغوطة تلقائياً ومجانية بدون إعداد. وإذا أردت رفع ملفات PDF كبيرة (أكثر من 500KB)، أنشئ حساباً مجانياً في <strong>Cloudinary</strong> وضع البيانات أدناه (اختياري):
+                الصور مضغوطة تلقائياً ومجانية بدون إعداد. وإذا أردت رفع صور عالية الدقة وملفات PDF كبيرة (حتى 10MB)، أدخل بيانات حسابك المجاني في <strong>Cloudinary</strong> أدناه:
               </div>
               <div class="grid-2">
                 <div class="form-group">
@@ -684,7 +684,8 @@
     } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
     import {
       getFirestore, collection, doc, getDoc, getDocs, addDoc, setDoc, updateDoc,
-      deleteDoc, query, where, orderBy, onSnapshot, serverTimestamp, arrayUnion
+      deleteDoc, query, where, orderBy, onSnapshot, serverTimestamp, arrayUnion,
+      Timestamp, limit
     } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
     const firebaseConfig = {
@@ -703,6 +704,9 @@
     // تطبيق ثانوي لإنشاء حسابات المعلمين وأولياء الأمور بدون تسجيل خروج المدير
     const secondaryApp = initializeApp(firebaseConfig, "AdminCreator");
     const secondaryAuth = getAuth(secondaryApp);
+
+    // مدة الحذف التلقائي بالأيام للرسائل والواجبات
+    const AUTO_DELETE_DAYS = 15;
 
     // الحالة العامة
     let currentUser = null;
@@ -757,6 +761,12 @@
     }
     function todayStr() {
       return new Date().toISOString().split("T")[0];
+    }
+    function getExpireAt(days = AUTO_DELETE_DAYS) {
+      return Timestamp.fromDate(new Date(Date.now() + days * 24 * 60 * 60 * 1000));
+    }
+    function isExpired(expireAt) {
+      return Boolean(expireAt && expireAt.toDate && expireAt.toDate() < new Date());
     }
     function openLightbox(src) {
       document.getElementById("lightboxImg").src = src;
@@ -814,7 +824,7 @@
         const res = await fetch(`https://api.cloudinary.com/v1_1/${schoolSettings.cloudName}/auto/upload`, {
           method: "POST", body: fd
         });
-        if (!res.ok) throw new Error("فشل الرفع إلى Cloudinary، تأكد من الإعدادات.");
+        if (!res.ok) throw new Error("فشل الرفع إلى Cloudinary، تأكد من Cloud Name و Unsigned Upload Preset.");
         const data = await res.json();
         return { kind: isImage ? "image" : "file", url: data.secure_url, name: file.name };
       }
@@ -947,7 +957,7 @@
 
     function listenToGlobalAnnouncements() {
       if (unsubAnnouncements) unsubAnnouncements();
-      const q = query(collection(db, "announcements"), orderBy("createdAt", "desc"));
+      const q = query(collection(db, "announcements"), orderBy("createdAt", "desc"), limit(10));
       unsubAnnouncements = onSnapshot(q, (snap) => {
         const box = document.getElementById("globalAnnouncementsBox");
         const adminList = document.getElementById("adminAnnList");
@@ -1410,16 +1420,21 @@
       renderScheduleAndPeople(cls, isTeacherOrAdmin);
     }
 
-    // --------------------- 1. مجتمع الصف (واجبات بالصور والملفات + تم الاطلاع) ---------------------
+    // --------------------- 1. مجتمع الصف (واجبات بالصور والملفات + تم الاطلاع + حذف تلقائي) ---------------------
     function listenToPosts(classId, canDelete) {
       if (unsubPosts) unsubPosts();
       const box = document.getElementById("postsList");
       box.innerHTML = `<div class="empty">جاري التحميل...</div>`;
 
-      const q = query(collection(db, "classes", classId, "posts"), orderBy("createdAt", "desc"));
+      const q = query(
+        collection(db, "classes", classId, "posts"),
+        orderBy("createdAt", "desc"),
+        limit(25)
+      );
       unsubPosts = onSnapshot(q, (snap) => {
-        if (snap.empty) {
-          box.innerHTML = `<div class="empty">لا توجد واجبات أو تبليغات في هذا الصف بعد.</div>`;
+        const visibleDocs = snap.docs.filter(d => !isExpired(d.data().expireAt));
+        if (!visibleDocs.length) {
+          box.innerHTML = `<div class="empty">لا توجد واجبات أو تبليغات حالية في هذا الصف.</div>`;
           return;
         }
         const typeMap = {
@@ -1429,7 +1444,7 @@
         };
 
         box.innerHTML = "";
-        snap.forEach(d => {
+        visibleDocs.forEach(d => {
           const p = d.data();
           const meta = typeMap[p.type] || typeMap.notice;
           const seenObj = p.seenBy || {};
@@ -1514,7 +1529,8 @@
           authorId: currentUser.uid,
           authorName: currentProfile.name || "المعلم",
           seenBy: {},
-          createdAt: serverTimestamp()
+          createdAt: serverTimestamp(),
+          expireAt: getExpireAt(AUTO_DELETE_DAYS)
         });
         e.target.reset();
       } catch (err) {
@@ -1815,7 +1831,7 @@
       }
     }
 
-    // --------------------- 5. المحادثات الفردية بالصور والملفات ---------------------
+    // --------------------- 5. المحادثات الفردية بالصور والملفات + حذف تلقائي ---------------------
     function listenToUserChats() {
       if (unsubChats) unsubChats();
       const q = query(collection(db, "chats"), where("participants", "array-contains", currentUser.uid));
@@ -1869,14 +1885,16 @@
 
       if (unsubMessages) unsubMessages();
       const msgsBox = document.getElementById("chatMessages");
-      const q = query(collection(chatRef, "messages"), orderBy("createdAt", "asc"));
+      // جلب أحدث 50 رسالة فقط لتوفير القراءات، ثم عكسها لتظهر من الأقدم للأحدث
+      const q = query(collection(chatRef, "messages"), orderBy("createdAt", "desc"), limit(50));
       unsubMessages = onSnapshot(q, (snap) => {
-        if (snap.empty) {
+        const visibleDocs = snap.docs.filter(d => !isExpired(d.data().expireAt)).reverse();
+        if (!visibleDocs.length) {
           msgsBox.innerHTML = `<div class="empty">ابدأ المحادثة بكتابة رسالة أو إرفاق صورة/ملف.</div>`;
           return;
         }
         msgsBox.innerHTML = "";
-        snap.forEach(d => {
+        visibleDocs.forEach(d => {
           const m = d.data();
           const div = document.createElement("div");
           div.className = `msg ${m.senderId === currentUser.uid ? "msg-me" : "msg-other"}`;
@@ -1923,7 +1941,9 @@
         }
         const chatRef = doc(db, "chats", activeChatId);
         await addDoc(collection(chatRef, "messages"), {
-          senderId: currentUser.uid, text, imageUrl, fileUrl, fileName, createdAt: serverTimestamp()
+          senderId: currentUser.uid, text, imageUrl, fileUrl, fileName,
+          createdAt: serverTimestamp(),
+          expireAt: getExpireAt(AUTO_DELETE_DAYS)
         });
         await setDoc(chatRef, {
           lastMessage: text || (imageUrl ? "🖼️ صورة" : `📎 ${fileName}`),
