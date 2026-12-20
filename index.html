@@ -55,6 +55,7 @@
     .btn-outline { background: #fff; border: 1.5px solid var(--border); color: var(--text); }
     .btn-sm { padding: 6px 11px; font-size: 12px; width: auto; }
     .btn-danger { background: #fef2f2; color: var(--danger); border: 1px solid #fecaca; }
+    .btn-danger-solid { background: var(--danger); color: #fff; width: 100%; }
     .btn-success { background: #dcfce7; color: #166534; border: 1px solid #bbf7d0; }
 
     .alert { padding: 10px 12px; border-radius: 10px; font-size: 13px; margin-bottom: 12px; }
@@ -135,7 +136,7 @@
       margin-bottom: 12px; border: 1px solid var(--border);
       box-shadow: 0 1px 3px rgba(0,0,0,0.03);
     }
-    .card-title { font-size: 15px; font-weight: 800; margin-bottom: 12px; color: var(--primary-dark); display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .card-title { font-size: 15px; font-weight: 800; margin-bottom: 12px; color: var(--primary-dark); display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
 
     .stat-card {
       background: #fff; border: 1px solid var(--border); border-radius: 12px;
@@ -312,7 +313,7 @@
           <button class="tab-btn" data-admtab="import">📥 استيراد Excel</button>
         </div>
 
-        <!-- المدير 1: الإحصائيات والتبليغات والإعدادات -->
+        <!-- المدير 1: الإحصائيات والتبليغات والتنظيف والإعدادات -->
         <div id="admtab-overview">
           <div class="grid-3" style="margin-bottom:12px;">
             <div class="stat-card"><div class="stat-num" id="statClasses">0</div><div class="stat-label">الصفوف</div></div>
@@ -329,6 +330,32 @@
               <button type="submit" class="btn btn-primary">نشر التبليغ العام</button>
             </form>
             <div id="adminAnnList" style="margin-top:12px;"></div>
+          </div>
+
+          <!-- صندوق تنظيف الرسائل والواجبات المنتهية مجاناً -->
+          <div class="card">
+            <div class="card-title">
+              <span>🧹 تنظيف المساحة (مجاني بدون بطاقة)</span>
+              <span id="lastCleanupDisplay" class="post-time"></span>
+            </div>
+            <p style="font-size:13px; color:var(--muted); margin-bottom:12px; line-height:1.7;">
+              يحذف فعلياً الرسائل والواجبات التي مرّ عليها أكثر من المدة المحددة من مساحة Firebase لتوفير السعة المجانية، <strong>دون أي مساس بالغيابات أو الدرجات أو بيانات الطلاب</strong>.
+            </p>
+            <div class="grid-2">
+              <div class="form-group">
+                <label for="cleanupDays">حذف الأقدم من (عدد الأيام)</label>
+                <input id="cleanupDays" type="number" min="1" value="15" />
+              </div>
+              <div class="form-group">
+                <label>ما الذي تريد تنظيفه؟</label>
+                <div class="checkbox-grid">
+                  <label class="checkbox-pill"><input id="cleanMessagesChk" type="checkbox" checked /> 💬 رسائل المحادثات</label>
+                  <label class="checkbox-pill"><input id="cleanPostsChk" type="checkbox" checked /> 📚 واجبات الصفوف</label>
+                </div>
+              </div>
+            </div>
+            <button id="runCleanupBtn" type="button" class="btn btn-danger-solid">🧹 تنظيف العناصر المنتهية الآن</button>
+            <div id="cleanupLog" style="margin-top:10px;"></div>
           </div>
 
           <div class="card">
@@ -685,7 +712,7 @@
     import {
       getFirestore, collection, doc, getDoc, getDocs, addDoc, setDoc, updateDoc,
       deleteDoc, query, where, orderBy, onSnapshot, serverTimestamp, arrayUnion,
-      Timestamp, limit
+      Timestamp, limit, writeBatch
     } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
     const firebaseConfig = {
@@ -705,13 +732,13 @@
     const secondaryApp = initializeApp(firebaseConfig, "AdminCreator");
     const secondaryAuth = getAuth(secondaryApp);
 
-    // مدة الحذف التلقائي بالأيام للرسائل والواجبات
+    // مدة الإخفاء والحذف الافتراضية بالأيام للرسائل والواجبات
     const AUTO_DELETE_DAYS = 15;
 
     // الحالة العامة
     let currentUser = null;
     let currentProfile = null;
-    let schoolSettings = { schoolName: "منصة المدرسة", cloudName: "", uploadPreset: "" };
+    let schoolSettings = { schoolName: "منصة المدرسة", cloudName: "", uploadPreset: "", lastCleanupLabel: "" };
     let userClasses = [];
     let activeClass = null;
     let classStudentsCache = [];
@@ -781,6 +808,19 @@
       el.classList.remove("hidden");
     }
 
+    // حذف مجموعة وثائق على دفعات (400 وثيقة في كل دفعة لضمان السرعة والأمان)
+    async function deleteRefsInBatches(refs) {
+      let deleted = 0;
+      for (let i = 0; i < refs.length; i += 400) {
+        const batch = writeBatch(db);
+        const chunk = refs.slice(i, i + 400);
+        chunk.forEach(ref => batch.delete(ref));
+        await batch.commit();
+        deleted += chunk.length;
+      }
+      return deleted;
+    }
+
     // ضغط الصور تلقائياً أو رفعها إلى Cloudinary إذا كان مفعلاً
     function compressImageToDataURL(file, maxWidth = 900, quality = 0.68) {
       return new Promise((resolve, reject) => {
@@ -816,7 +856,6 @@
       if (!file) return null;
       const isImage = file.type.startsWith("image/");
 
-      // إذا فعّل المدير Cloudinary المجاني، نرفع الملفات عليه (يدعم حتى 10MB)
       if (schoolSettings.cloudName && schoolSettings.uploadPreset) {
         const fd = new FormData();
         fd.append("file", file);
@@ -829,7 +868,6 @@
         return { kind: isImage ? "image" : "file", url: data.secure_url, name: file.name };
       }
 
-      // الوضع المجاني المباشر (بدون أي حسابات خارجية)
       if (isImage) {
         const dataUrl = await compressImageToDataURL(file, 900, 0.65);
         return { kind: "image", url: dataUrl, name: file.name };
@@ -915,7 +953,6 @@
         currentUser = user;
         currentProfile = snap.data();
 
-        // تحميل إعدادات المدرسة
         const setSnap = await getDoc(doc(db, "settings", "school"));
         if (setSnap.exists()) schoolSettings = { ...schoolSettings, ...setSnap.data() };
         applySchoolSettingsUI();
@@ -953,6 +990,8 @@
       document.getElementById("setSchoolName").value = schoolSettings.schoolName || "";
       document.getElementById("setCloudName").value = schoolSettings.cloudName || "";
       document.getElementById("setUploadPreset").value = schoolSettings.uploadPreset || "";
+      document.getElementById("lastCleanupDisplay").textContent =
+        schoolSettings.lastCleanupLabel ? `آخر تنظيف: ${schoolSettings.lastCleanupLabel}` : "لم يتم التنظيف بعد";
     }
 
     function listenToGlobalAnnouncements() {
@@ -1009,7 +1048,6 @@
       await refreshAdminData();
     }
 
-    // تنقل تبويبات المدير
     document.querySelectorAll("[data-admtab]").forEach(btn => {
       btn.addEventListener("click", () => {
         document.querySelectorAll("[data-admtab]").forEach(b => b.classList.remove("active"));
@@ -1036,7 +1074,6 @@
       document.getElementById("statTeachers").textContent = teachers.length;
       document.getElementById("statParents").textContent = parents.length;
 
-      // تعبئة قوائم الاختيار
       const classCheckboxesHtml = allClassesCache.map(c =>
         `<label class="checkbox-pill"><input type="checkbox" value="${escapeHtml(c.id)}" /> ${escapeHtml(c.name)} (${escapeHtml(c.id)})</label>`
       ).join("") || `<span style="font-size:12px;color:var(--muted)">أنشئ الصفوف أولاً أو اربطها لاحقاً</span>`;
@@ -1058,7 +1095,6 @@
         `<option value="${p.id}" data-name="${escapeHtml(p.name)}">${escapeHtml(p.name)} — ${escapeHtml(p.phone || p.email || "")}</option>`
       ).join("");
 
-      // قائمة المعلمين
       document.getElementById("adminTeachersList").innerHTML = teachers.length ? teachers.map(t => `
         <div class="list-row">
           <div class="row-main">
@@ -1067,7 +1103,6 @@
           </div>
         </div>`).join("") : `<div class="empty">لا يوجد معلمون بعد.</div>`;
 
-      // قائمة الصفوف
       document.getElementById("adminClassesList").innerHTML = allClassesCache.length ? allClassesCache.map(c => `
         <div class="list-row">
           <div class="row-main">
@@ -1090,6 +1125,81 @@
       if (allClassesCache.length) loadAdminStudentsForClass(document.getElementById("filterStudentsClass").value);
     }
 
+    // ميزة تنظيف الرسائل والواجبات المنتهية مجاناً من لوحة المدير
+    document.getElementById("runCleanupBtn").addEventListener("click", async () => {
+      const days = Math.max(1, parseInt(document.getElementById("cleanupDays").value || "15", 10));
+      const cleanMessages = document.getElementById("cleanMessagesChk").checked;
+      const cleanPosts = document.getElementById("cleanPostsChk").checked;
+      const log = document.getElementById("cleanupLog");
+
+      if (!cleanMessages && !cleanPosts) {
+        log.innerHTML = `<div class="alert alert-err">اختر نوعاً واحداً على الأقل للتنظيف (الرسائل أو الواجبات).</div>`;
+        return;
+      }
+      if (!confirm(`سيتم حذف كل ما مرّ عليه أكثر من ${days} يوماً نهائياً من قاعدة البيانات (بدون المساس بالدرجات والغيابات). هل تريد المتابعة؟`)) {
+        return;
+      }
+
+      const btn = document.getElementById("runCleanupBtn");
+      btn.disabled = true;
+      btn.textContent = "جاري الفحص والحذف...";
+      log.innerHTML = `<div class="alert alert-info">جاري البحث عن الرسائل والواجبات القديمة...</div>`;
+
+      try {
+        const cutoff = Timestamp.fromDate(new Date(Date.now() - days * 24 * 60 * 60 * 1000));
+        let deletedPosts = 0;
+        let deletedMessages = 0;
+
+        if (cleanPosts) {
+          const postRefs = [];
+          const classesSnap = await getDocs(collection(db, "classes"));
+          for (const clsDoc of classesSnap.docs) {
+            const q = query(
+              collection(db, "classes", clsDoc.id, "posts"),
+              where("createdAt", "<=", cutoff)
+            );
+            const snap = await getDocs(q);
+            snap.forEach(d => postRefs.push(d.ref));
+          }
+          deletedPosts = await deleteRefsInBatches(postRefs);
+        }
+
+        if (cleanMessages) {
+          const msgRefs = [];
+          const chatsSnap = await getDocs(collection(db, "chats"));
+          for (const chatDoc of chatsSnap.docs) {
+            const q = query(
+              collection(db, "chats", chatDoc.id, "messages"),
+              where("createdAt", "<=", cutoff)
+            );
+            const snap = await getDocs(q);
+            snap.forEach(d => msgRefs.push(d.ref));
+          }
+          deletedMessages = await deleteRefsInBatches(msgRefs);
+        }
+
+        const nowLabel = new Date().toLocaleString("ar-IQ", {
+          year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"
+        });
+        await setDoc(doc(db, "settings", "school"), { lastCleanupLabel: nowLabel }, { merge: true });
+        schoolSettings.lastCleanupLabel = nowLabel;
+        applySchoolSettingsUI();
+
+        const total = deletedPosts + deletedMessages;
+        if (total === 0) {
+          log.innerHTML = `<div class="alert alert-ok">✓ المساحة نظيفة! لا توجد رسائل أو واجبات أقدم من ${days} يوماً حالياً.</div>`;
+        } else {
+          log.innerHTML = `<div class="alert alert-ok">✓ تم التنظيف بنجاح! تم حذف <strong>${deletedMessages}</strong> رسالة و <strong>${deletedPosts}</strong> واجب/منشور أقدم من ${days} يوماً.</div>`;
+        }
+      } catch (err) {
+        console.error(err);
+        log.innerHTML = `<div class="alert alert-err">تعذر التنظيف: ${escapeHtml(err.message)} — تأكد من تحديث قواعد الأمان (Rules) في Firebase للسماح للمدير بحذف الرسائل.</div>`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "🧹 تنظيف العناصر المنتهية الآن";
+      }
+    });
+
     // نشر تبليغ عام
     document.getElementById("adminAnnForm").addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -1103,6 +1213,7 @@
     document.getElementById("schoolSettingsForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       schoolSettings = {
+        ...schoolSettings,
         schoolName: document.getElementById("setSchoolName").value.trim() || "منصة المدرسة",
         cloudName: document.getElementById("setCloudName").value.trim(),
         uploadPreset: document.getElementById("setUploadPreset").value.trim()
@@ -1217,7 +1328,6 @@
           const pPass = document.getElementById("pPass").value;
           if (!parentName || !pLogin) throw new Error("أدخل اسم ولي الأمر ورقم هاتفه.");
 
-          // التحقق إن كان رقم الهاتف موجوداً مسبقاً
           const existing = allUsersCache.find(u => u.phone === pLogin || u.email === normalizeEmail(pLogin));
           if (existing) {
             parentId = existing.id;
@@ -1404,7 +1514,6 @@
       document.getElementById("toggleEditScheduleBtn").classList.toggle("hidden", !isTeacherOrAdmin);
       document.getElementById("scheduleEditForm").classList.add("hidden");
 
-      // تحميل طلاب الصف (كلهم للمعلم، أو أبناء ولي الأمر فقط)
       if (isTeacherOrAdmin) {
         const snap = await getDocs(collection(db, "classes", cls.id, "students"));
         classStudentsCache = snap.docs.map(d => ({ id: d.id, ...d.data() }));
@@ -1420,7 +1529,7 @@
       renderScheduleAndPeople(cls, isTeacherOrAdmin);
     }
 
-    // --------------------- 1. مجتمع الصف (واجبات بالصور والملفات + تم الاطلاع + حذف تلقائي) ---------------------
+    // --------------------- 1. مجتمع الصف ---------------------
     function listenToPosts(classId, canDelete) {
       if (unsubPosts) unsubPosts();
       const box = document.getElementById("postsList");
@@ -1738,7 +1847,7 @@
       loadGradesAndBadges(activeClass.id, true);
     });
 
-    // --------------------- 4. الجدول + معلومات الصف والأقساط ومراسلة المعلم/الأولياء ---------------------
+    // --------------------- 4. الجدول + معلومات الصف والأقساط ---------------------
     document.getElementById("toggleEditScheduleBtn").addEventListener("click", () => {
       document.getElementById("scheduleEditForm").classList.toggle("hidden");
     });
@@ -1831,7 +1940,7 @@
       }
     }
 
-    // --------------------- 5. المحادثات الفردية بالصور والملفات + حذف تلقائي ---------------------
+    // --------------------- 5. المحادثات الفردية بالصور والملفات ---------------------
     function listenToUserChats() {
       if (unsubChats) unsubChats();
       const q = query(collection(db, "chats"), where("participants", "array-contains", currentUser.uid));
@@ -1885,7 +1994,6 @@
 
       if (unsubMessages) unsubMessages();
       const msgsBox = document.getElementById("chatMessages");
-      // جلب أحدث 50 رسالة فقط لتوفير القراءات، ثم عكسها لتظهر من الأقدم للأحدث
       const q = query(collection(chatRef, "messages"), orderBy("createdAt", "desc"), limit(50));
       unsubMessages = onSnapshot(q, (snap) => {
         const visibleDocs = snap.docs.filter(d => !isExpired(d.data().expireAt)).reverse();
