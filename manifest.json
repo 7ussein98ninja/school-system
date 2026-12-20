@@ -1,0 +1,10 @@
+{
+  "name": "منصة المدرسة الذكية",
+  "short_name": "مدرستي",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0f766e",
+  "theme_color": "#0f766e",
+  "dir": "rtl",
+  "lang": "ar"
+}
