@@ -1,4 +1,6 @@
 import {
+  SUPER_ADMIN_EMAIL,
+  DEFAULT_SCHOOL,
   auth,
   db,
   state,
@@ -20,6 +22,7 @@ import {
   translateAuthError,
   uploadMediaSmart,
   initTheme,
+  applyBranding,
   loadSchoolSettings,
   renderGlobalAnnouncements,
   bindBrandingControls,
@@ -49,9 +52,13 @@ import {
   setPreviewClassHandler
 } from "./admin.js";
 
-const ADMIN_EMAIL = "7ussein9819ninja@gmail.com";
+import {
+  loadSuperAdminDashboard,
+  setEnterSchoolHandler
+} from "./superadmin.js";
 
 let currentAttDraft = {};
+let activeAttendanceDocId = "";
 let activeChatUnsub = null;
 let unreadChatsUnsub = null;
 let activeChatMeta = null;
@@ -60,10 +67,14 @@ let pendingSchImgFile = null;
 let existingSchImgUrl = "";
 let deferredPwaPrompt = null;
 
+function getSid() {
+  return state.activeSchoolId || "";
+}
+
 // ================== 1. تشغيل التطبيق وتهيئة PWA ==================
 initTheme();
 bindBrandingControls();
-loadSchoolSettings();
+applyBranding(DEFAULT_SCHOOL);
 
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("sw.js").catch(() => {});
@@ -114,11 +125,14 @@ $("loginForm")?.addEventListener("submit", async (e) => {
   }
 });
 
-$("logoutBtn")?.addEventListener("click", async () => {
+async function handleSignOut() {
   closeChatOverlay();
   stopUnreadChatsListener();
   await fbSignOut(auth);
-});
+}
+
+$("logoutBtn")?.addEventListener("click", handleSignOut);
+$("frozenLogoutBtn")?.addEventListener("click", handleSignOut);
 
 $("openPwdModalBtn")?.addEventListener("click", () => {
   hideAlert($("pwdMsg"));
@@ -155,56 +169,136 @@ $("pwdForm")?.addEventListener("submit", async (e) => {
   }
 });
 
-// ================== 3. مراقبة حالة الدخول وتوجيه المستخدم ==================
+// ================== 3. شاشة التجميد ومراقبة حالة الدخول ==================
+function hideAllWorkspaces() {
+  $("superAdminPanel")?.classList.add("hidden");
+  $("adminPanel")?.classList.add("hidden");
+  $("classView")?.classList.add("hidden");
+  $("frozenView")?.classList.add("hidden");
+  $("globalAnnouncementsBox")?.classList.add("hidden");
+}
+
+function showFrozenScreen(title, message) {
+  hideAllWorkspaces();
+  $("switchSuperAdminBtn")?.classList.add("hidden");
+  $("switchAdminBtn")?.classList.add("hidden");
+  if ($("frozenTitle")) $("frozenTitle").textContent = title;
+  if ($("frozenMsg")) $("frozenMsg").textContent = message;
+  $("frozenView")?.classList.remove("hidden");
+}
+
 onAuthStateChanged(auth, async (user) => {
   stopUnreadChatsListener();
+  closeChatOverlay();
 
   if (!user) {
     state.user = null;
     state.profile = null;
+    state.isSuperAdmin = false;
+    state.activeSchoolId = "";
+    state.activeClassId = null;
     state.unreadByChat = {};
+    state.school = { ...DEFAULT_SCHOOL };
+    applyBranding(DEFAULT_SCHOOL);
+    hideAllWorkspaces();
     $("appView").classList.add("hidden");
     $("loginView").classList.remove("hidden");
     return;
   }
 
   state.user = user;
-  await loadSchoolSettings();
+  const isSuper = (user.email || "").toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase();
+  state.isSuperAdmin = isSuper;
+
+  $("loginView").classList.add("hidden");
+  $("appView").classList.remove("hidden");
 
   try {
-    const userSnap = await getDoc(doc(db, "users", user.uid));
-    if (userSnap.exists()) {
-      state.profile = { id: user.uid, ...userSnap.data() };
-      if ((user.email || "").toLowerCase() === ADMIN_EMAIL) {
-        state.profile.role = "admin";
-      }
-    } else {
+    if (isSuper) {
       state.profile = {
         id: user.uid,
-        role: "admin",
-        name: cleanLoginDisplay(user.email) || "المدير",
+        role: "superadmin",
+        name: "المالك العام",
         email: user.email
       };
+      $("userDisplayName").textContent = "المالك العام";
+      $("userRolePill").textContent = "Super Admin";
+      openSuperAdminMode();
+      return;
     }
 
-    $("loginView").classList.add("hidden");
-    $("appView").classList.remove("hidden");
+    const userSnap = await getDoc(doc(db, "users", user.uid));
+    if (!userSnap.exists()) {
+      applyBranding(DEFAULT_SCHOOL);
+      $("userDisplayName").textContent = cleanLoginDisplay(user.email);
+      $("userRolePill").textContent = "غير مفعّل";
+      showFrozenScreen(
+        "تم إلغاء صلاحية الحساب",
+        "هذا الحساب غير مرتبط بأي مدرسة فعّالة أو تم حذف صلاحياته من قبل الإدارة."
+      );
+      return;
+    }
 
-    const roleMap = { admin: "المدير", teacher: "معلم", parent: "ولي أمر" };
+    state.profile = { id: user.uid, ...userSnap.data() };
+    const roleMap = { admin: "مدير المدرسة", teacher: "معلم", parent: "ولي أمر" };
     $("userDisplayName").textContent = state.profile.name || cleanLoginDisplay(user.email);
     $("userRolePill").textContent = roleMap[state.profile.role] || state.profile.role;
 
+    if (state.profile.isDisabled === true) {
+      applyBranding(DEFAULT_SCHOOL);
+      showFrozenScreen(
+        "تم إيقاف الحساب مؤقتاً",
+        "تم إيقاف صلاحية دخول هذا الحساب مؤقتاً. يرجى التواصل مع المالك العام أو إدارة المدرسة."
+      );
+      return;
+    }
+
+    const sid = state.profile.schoolId || "";
+    if (!sid) {
+      applyBranding(DEFAULT_SCHOOL);
+      showFrozenScreen(
+        "الحساب غير مرتبط بمدرسة",
+        "لم يتم ربط هذا الحساب بمدرسة حتى الآن. يرجى التواصل مع المالك العام."
+      );
+      return;
+    }
+
+    state.activeSchoolId = sid;
+    const schoolSnap = await getDoc(doc(db, "schools", sid));
+    if (!schoolSnap.exists()) {
+      applyBranding(DEFAULT_SCHOOL);
+      showFrozenScreen(
+        "المدرسة غير متاحة",
+        "تعذر العثور على بيانات هذه المدرسة أو تم حذفها من النظام."
+      );
+      return;
+    }
+
+    const schoolData = { ...DEFAULT_SCHOOL, id: schoolSnap.id, ...schoolSnap.data() };
+    state.school = schoolData;
+    applyBranding(schoolData);
+    if ($("headerSchoolSub")) $("headerSchoolSub").textContent = "المنصة التعليمية المتكاملة";
+
+    if (schoolData.isFrozen === true) {
+      showFrozenScreen(
+        "تم تجميد الاشتراك مؤقتاً",
+        `تم إيقاف الدخول لمدرسة «${schoolData.name || "المدرسة"}» لحين تجديد الاشتراك. جميع بيانات الطلاب والأقساط محفوظة بأمان تام.`
+      );
+      return;
+    }
+
     const isAdmin = state.profile.role === "admin";
+    $("switchSuperAdminBtn").classList.add("hidden");
     $("switchAdminBtn").classList.toggle("hidden", !isAdmin);
 
-    startUnreadChatsListener(user.uid);
-    await loadPublicAnnouncements();
+    startUnreadChatsListener(user.uid, sid);
+    await loadPublicAnnouncements(sid);
 
     if (isAdmin) {
       state.isAdminPreviewMode = false;
       openAdminMode();
     } else {
-      $("adminPanel").classList.add("hidden");
+      hideAllWorkspaces();
       $("classView").classList.remove("hidden");
       await loadClassesForCurrentUser();
     }
@@ -213,15 +307,85 @@ onAuthStateChanged(auth, async (user) => {
   }
 });
 
-async function loadPublicAnnouncements() {
+async function loadPublicAnnouncements(schoolId = null) {
+  const sid = schoolId || getSid();
+  if (!sid) return;
   try {
-    const snap = await getDocs(query(collection(db, "announcements"), orderBy("createdAt", "desc")));
-    state.announcements = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const snap = await getDocs(query(collection(db, "announcements"), where("schoolId", "==", sid)));
+    state.announcements = snap.docs
+      .map((d) => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
     renderGlobalAnnouncements(state.announcements);
   } catch (_) {}
 }
 
-// ================== 4. نظام إشعارات الرسائل الجديدة الحية ==================
+// ================== 4. التنقل بين المالك العام ومدير المدرسة والصفوف ==================
+function openSuperAdminMode() {
+  state.activeSchoolId = "";
+  state.activeClassId = null;
+  state.isAdminPreviewMode = false;
+  stopUnreadChatsListener();
+  state.school = { ...DEFAULT_SCHOOL };
+  applyBranding(DEFAULT_SCHOOL);
+  if ($("headerSchoolSub")) $("headerSchoolSub").textContent = "لوحة المالك العام — إدارة المدارس والاشتراكات";
+
+  hideAllWorkspaces();
+  $("switchSuperAdminBtn")?.classList.add("hidden");
+  $("switchAdminBtn")?.classList.add("hidden");
+  $("superAdminPanel")?.classList.remove("hidden");
+  loadSuperAdminDashboard();
+}
+
+async function enterSchoolAsSuperAdmin(schoolId) {
+  if (!schoolId) return;
+  state.activeSchoolId = schoolId;
+  state.activeClassId = null;
+  state.isAdminPreviewMode = false;
+
+  await loadSchoolSettings(schoolId);
+  if ($("headerSchoolSub")) $("headerSchoolSub").textContent = "إدارة المدرسة (وضع المالك العام)";
+
+  $("switchSuperAdminBtn")?.classList.remove("hidden");
+  $("switchSuperAdminBtn").textContent = "👑 لوحة المالك";
+  $("switchAdminBtn")?.classList.remove("hidden");
+
+  startUnreadChatsListener(state.user.uid, schoolId);
+  await loadPublicAnnouncements(schoolId);
+  openAdminMode();
+}
+
+setEnterSchoolHandler((sid) => enterSchoolAsSuperAdmin(sid));
+
+$("switchSuperAdminBtn")?.addEventListener("click", () => {
+  if (state.isSuperAdmin) openSuperAdminMode();
+});
+
+function openAdminMode() {
+  state.isAdminPreviewMode = false;
+  hideAllWorkspaces();
+  $("adminPanel").classList.remove("hidden");
+  $("switchAdminBtn").textContent = "🏫 معاينة الصفوف";
+  if (state.announcements?.length) renderGlobalAnnouncements(state.announcements);
+  loadAdminDashboard();
+}
+
+async function openClassPreviewFromAdmin(targetClassId = null) {
+  state.isAdminPreviewMode = true;
+  hideAllWorkspaces();
+  $("classView").classList.remove("hidden");
+  $("switchAdminBtn").textContent = "🛡️ العودة للوحة المدير";
+  if (state.announcements?.length) renderGlobalAnnouncements(state.announcements);
+  await loadClassesForCurrentUser(targetClassId);
+}
+
+setPreviewClassHandler((cid) => openClassPreviewFromAdmin(cid));
+
+$("switchAdminBtn")?.addEventListener("click", () => {
+  if (state.isAdminPreviewMode) openAdminMode();
+  else openClassPreviewFromAdmin();
+});
+
+// ================== 5. نظام إشعارات الرسائل الجديدة الحية ==================
 function stopUnreadChatsListener() {
   if (unreadChatsUnsub) {
     unreadChatsUnsub();
@@ -229,8 +393,10 @@ function stopUnreadChatsListener() {
   }
 }
 
-function startUnreadChatsListener(uid) {
+function startUnreadChatsListener(uid, schoolId) {
   stopUnreadChatsListener();
+  if (!uid || !schoolId) return;
+
   const qChats = query(collection(db, "chats"), where("participants", "array-contains", uid));
   unreadChatsUnsub = onSnapshot(
     qChats,
@@ -238,6 +404,7 @@ function startUnreadChatsListener(uid) {
       const nextMap = {};
       snap.docs.forEach((d) => {
         const data = d.data();
+        if (data.schoolId && data.schoolId !== schoolId) return;
         const cnt = Number(data.unread?.[uid] || 0);
         const peerId = (data.participants || []).find((p) => p !== uid) || "";
         nextMap[d.id] = {
@@ -275,52 +442,32 @@ function updateUnreadBadgesUI() {
   badge.classList.toggle("hidden", count <= 0);
 }
 
-function openAdminMode() {
-  state.isAdminPreviewMode = false;
-  $("adminPanel").classList.remove("hidden");
-  $("classView").classList.add("hidden");
-  $("switchAdminBtn").textContent = "🏫 معاينة الصفوف";
-  loadAdminDashboard();
-}
-
-async function openClassPreviewFromAdmin(targetClassId = null) {
-  state.isAdminPreviewMode = true;
-  $("adminPanel").classList.add("hidden");
-  $("classView").classList.remove("hidden");
-  $("switchAdminBtn").textContent = "🛡️ العودة للوحة المدير";
-  await loadClassesForCurrentUser(targetClassId);
-}
-
-setPreviewClassHandler((cid) => openClassPreviewFromAdmin(cid));
-
-$("switchAdminBtn")?.addEventListener("click", () => {
-  if (state.isAdminPreviewMode) openAdminMode();
-  else openClassPreviewFromAdmin();
-});
-
-// ================== 5. تحميل الصفوف (متوافق مع قواعد الأمان المشددة) ==================
+// ================== 6. تحميل الصفوف (معزولة بالكامل بـ schoolId) ==================
 function canManageClass() {
-  return state.profile?.role === "admin" || state.profile?.role === "teacher";
+  return state.isSuperAdmin || state.profile?.role === "admin" || state.profile?.role === "teacher";
 }
 
 async function loadClassesForCurrentUser(preferredClassId = null) {
+  const sid = getSid();
+  if (!sid) return;
+
   const uid = state.user.uid;
   const role = state.profile.role;
-  const isStaff = role === "admin" || role === "teacher";
+  const isStaff = canManageClass();
 
   const [clsSnap, usersSnap, stuSnap] = await Promise.all([
-    getDocs(collection(db, "classes")),
+    getDocs(query(collection(db, "classes"), where("schoolId", "==", sid))),
     isStaff
-      ? getDocs(collection(db, "users"))
-      : getDocs(query(collection(db, "users"), where("role", "==", "teacher"))),
+      ? getDocs(query(collection(db, "users"), where("schoolId", "==", sid)))
+      : getDocs(query(collection(db, "users"), where("schoolId", "==", sid), where("role", "==", "teacher"))),
     isStaff
-      ? getDocs(collection(db, "students"))
-      : getDocs(query(collection(db, "students"), where("parentId", "==", uid)))
+      ? getDocs(query(collection(db, "students"), where("schoolId", "==", sid)))
+      : getDocs(query(collection(db, "students"), where("schoolId", "==", sid), where("parentId", "==", uid)))
   ]);
 
   const allClasses = clsSnap.docs
     .map((d) => ({ id: d.id, ...d.data() }))
-    .sort((a, b) => (a.name || a.id).localeCompare(b.name || b.id, "ar"));
+    .sort((a, b) => (a.name || a.code || a.id).localeCompare(b.name || b.code || b.id, "ar"));
 
   const fetchedUsers = usersSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
   state.teachers = fetchedUsers.filter((u) => u.role === "teacher");
@@ -328,7 +475,7 @@ async function loadClassesForCurrentUser(preferredClassId = null) {
   state.students = stuSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
 
   let visibleClasses = [];
-  if (role === "admin") {
+  if (state.isSuperAdmin || role === "admin") {
     visibleClasses = allClasses;
   } else if (role === "teacher") {
     const assignClassIds = new Set((state.profile.assignments || []).map((a) => a.classId).filter(Boolean));
@@ -379,7 +526,7 @@ function renderClassChips() {
       const unread = getUnreadCountForClass(c.id);
       return `
       <button class="chip ${c.id === state.activeClassId ? "active" : ""}" data-select-class="${esc(c.id)}">
-        🏫 ${esc(c.name || c.id)}
+        🏫 ${esc(c.name || c.code || c.id)}
         ${unread > 0 ? `<span class="unread-pill" style="margin-right:4px;">${unread}</span>` : ""}
       </button>`;
     })
@@ -403,7 +550,7 @@ async function selectActiveClass(classId) {
     .sort((a, b) => (a.name || "").localeCompare(b.name || "", "ar"));
 
   $("classHeroBanner").classList.remove("hidden");
-  $("heroClassName").textContent = cls.name || cls.id;
+  $("heroClassName").textContent = cls.name || cls.code || cls.id;
   const mainT = state.teachers.find((t) => t.id === cls.teacherId);
   $("heroClassTeacher").textContent = `معلم الصف الرئيسي: ${mainT?.name || "غير محدد"}`;
 
@@ -444,7 +591,7 @@ async function selectActiveClass(classId) {
   renderChatsList();
 }
 
-// ================== 6. التنقل بين تبويبات الصف ==================
+// ================== 7. التنقل بين تبويبات الصف ==================
 document.querySelectorAll("[data-tab]").forEach((btn) => {
   btn.addEventListener("click", () => {
     const tab = btn.dataset.tab;
@@ -455,10 +602,11 @@ document.querySelectorAll("[data-tab]").forEach((btn) => {
   });
 });
 
-// ================== 7. تبويب المجتمع ==================
+// ================== 8. تبويب المجتمع ==================
 $("postForm")?.addEventListener("submit", async (e) => {
   e.preventDefault();
-  if (!state.activeClassId) return toast("اختر صفاً أولاً", "err");
+  const sid = getSid();
+  if (!state.activeClassId || !sid) return toast("اختر صفاً أولاً", "err");
 
   const type = $("postType").value;
   const subject = ($("postSubject").value || "").trim();
@@ -480,6 +628,7 @@ $("postForm")?.addEventListener("submit", async (e) => {
     const fileRes = docFile ? await uploadMediaSmart(docFile, false) : { url: "", name: "" };
 
     await addDoc(collection(db, "posts"), {
+      schoolId: sid,
       classId: state.activeClassId,
       type,
       subject,
@@ -508,7 +657,10 @@ $("postForm")?.addEventListener("submit", async (e) => {
 $("searchPostsInput")?.addEventListener("input", renderPostsList);
 
 async function loadPostsForClass(classId) {
-  const snap = await getDocs(query(collection(db, "posts"), where("classId", "==", classId)));
+  const sid = getSid();
+  const snap = await getDocs(
+    query(collection(db, "posts"), where("schoolId", "==", sid), where("classId", "==", classId))
+  );
   state.activePosts = snap.docs
     .map((d) => ({ id: d.id, ...d.data() }))
     .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
@@ -637,7 +789,7 @@ function renderPostsList() {
 
 $("closeSeenModalBtn")?.addEventListener("click", () => $("seenModal").classList.add("hidden"));
 
-// ================== 8. دليل طلاب الصف للمعلم ==================
+// ================== 9. دليل طلاب الصف للمعلم ==================
 $("searchTeacherStudentsInput")?.addEventListener("input", renderTeacherStudentsDirectory);
 
 function renderTeacherStudentsDirectory() {
@@ -709,7 +861,7 @@ function renderTeacherStudentsDirectory() {
   });
 }
 
-// ================== 9. الغيابات + تبليغ الغياب الفوري عبر واتساب ==================
+// ================== 10. الغيابات + تبليغ الغياب الفوري عبر واتساب ==================
 $("attDateInput")?.addEventListener("change", () => {
   if (state.activeClassId) loadAttendanceForClass(state.activeClassId);
 });
@@ -717,11 +869,11 @@ $("searchAttStudentsInput")?.addEventListener("input", renderAttendanceTakeList)
 $("searchAttLogInput")?.addEventListener("input", renderSavedAttendanceLog);
 
 $("saveAttBtn")?.addEventListener("click", async () => {
-  if (!state.activeClassId) return;
+  const sid = getSid();
+  if (!state.activeClassId || !sid) return;
   const date = $("attDateInput").value || todayISO();
-  const docId = `${state.activeClassId}_${date}`;
+  const docId = activeAttendanceDocId || `${state.activeClassId}_${date}`;
 
-  // إذا كان سجل هذا اليوم محفوظاً مسبقاً نطلب تأكيد التعديل قبل الاستبدال
   const alreadySaved = Object.keys(state.activeAttendanceMap || {}).length > 0;
   if (alreadySaved) {
     const ok = await confirmAction({
@@ -749,6 +901,7 @@ $("saveAttBtn")?.addEventListener("click", async () => {
     await setDoc(
       doc(db, "attendance", docId),
       {
+        schoolId: sid,
         classId: state.activeClassId,
         date,
         records,
@@ -757,6 +910,7 @@ $("saveAttBtn")?.addEventListener("click", async () => {
       },
       { merge: true }
     );
+    activeAttendanceDocId = docId;
     state.activeAttendanceMap = records;
     toast(`تم حفظ غيابات يوم ${date} بنجاح`);
     renderSavedAttendanceLog();
@@ -768,11 +922,15 @@ $("saveAttBtn")?.addEventListener("click", async () => {
 });
 
 async function loadAttendanceForClass(classId) {
+  const sid = getSid();
   if (canManageClass()) {
     const date = $("attDateInput")?.value || todayISO();
-    const docId = `${classId}_${date}`;
-    const snap = await getDoc(doc(db, "attendance", docId));
-    const saved = snap.exists() ? snap.data().records || {} : {};
+    const snap = await getDocs(
+      query(collection(db, "attendance"), where("schoolId", "==", sid), where("classId", "==", classId))
+    );
+    const matchedDoc = snap.docs.find((d) => d.data().date === date);
+    const saved = matchedDoc ? matchedDoc.data().records || {} : {};
+    activeAttendanceDocId = matchedDoc ? matchedDoc.id : `${classId}_${date}`;
 
     state.activeAttendanceMap = saved;
     currentAttDraft = {};
@@ -947,11 +1105,12 @@ $("closeEditAttBtn")?.addEventListener("click", () => $("editAttModal").classLis
 
 $("editAttForm")?.addEventListener("submit", async (e) => {
   e.preventDefault();
+  const schoolId = getSid();
   const sid = $("eaStudentId").value;
   const date = $("eaDate").value;
   const status = $("eaStatusSelect").value;
   const note = ($("eaNoteInput").value || "").trim();
-  const docId = `${state.activeClassId}_${date}`;
+  const docId = activeAttendanceDocId || `${state.activeClassId}_${date}`;
 
   const oldRec = state.activeAttendanceMap[sid] || {};
   const stuName = oldRec.studentName || state.activeClassStudents.find((s) => s.id === sid)?.name || "الطالب";
@@ -978,6 +1137,7 @@ $("editAttForm")?.addEventListener("submit", async (e) => {
     await setDoc(
       doc(db, "attendance", docId),
       {
+        schoolId,
         classId: state.activeClassId,
         date,
         records: nextMap,
@@ -1001,6 +1161,7 @@ $("editAttForm")?.addEventListener("submit", async (e) => {
 });
 
 async function renderParentAttendanceView(classId) {
+  const sid = getSid();
   const box = $("parentAttendanceBox");
   if (!box) return;
 
@@ -1010,7 +1171,9 @@ async function renderParentAttendanceView(classId) {
     return;
   }
 
-  const snap = await getDocs(query(collection(db, "attendance"), where("classId", "==", classId)));
+  const snap = await getDocs(
+    query(collection(db, "attendance"), where("schoolId", "==", sid), where("classId", "==", classId))
+  );
   const docs = snap.docs
     .map((d) => d.data())
     .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
@@ -1065,7 +1228,7 @@ async function renderParentAttendanceView(classId) {
     .join("");
 }
 
-// ================== 10. الدرجات الحرة والأوسمة ==================
+// ================== 11. الدرجات الحرة والأوسمة ==================
 function appendGradeFieldRow(titleVal = "", scoreVal = "") {
   const container = $("gFieldsContainer");
   if (!container) return;
@@ -1100,7 +1263,8 @@ $("gCancelEditBtn")?.addEventListener("click", resetGradeForm);
 
 $("addGradeForm")?.addEventListener("submit", async (e) => {
   e.preventDefault();
-  if (!state.activeClassId) return;
+  const sid = getSid();
+  if (!state.activeClassId || !sid) return;
 
   const studentId = $("gStudentSelect").value || "";
   const stuObj = state.activeClassStudents.find((s) => s.id === studentId);
@@ -1133,6 +1297,7 @@ $("addGradeForm")?.addEventListener("submit", async (e) => {
 
   try {
     const payload = {
+      schoolId: sid,
       classId: state.activeClassId,
       studentId,
       studentName: stuObj?.name || "طالب غير محدد",
@@ -1163,6 +1328,7 @@ $("addGradeForm")?.addEventListener("submit", async (e) => {
 
 $("addBadgeForm")?.addEventListener("submit", async (e) => {
   e.preventDefault();
+  const sid = getSid();
   const studentId = $("bStudentSelect").value || "";
   const stuObj = state.activeClassStudents.find((s) => s.id === studentId);
   const type = $("bType").value;
@@ -1171,6 +1337,7 @@ $("addBadgeForm")?.addEventListener("submit", async (e) => {
 
   try {
     await addDoc(collection(db, "badges"), {
+      schoolId: sid,
       classId: state.activeClassId,
       studentId,
       studentName: stuObj?.name || "",
@@ -1192,16 +1359,17 @@ $("searchGradesInput")?.addEventListener("input", renderGradesList);
 $("searchBadgesInput")?.addEventListener("input", renderBadgesList);
 
 async function loadGradesAndBadgesForClass(classId) {
+  const sid = getSid();
   const isStaff = canManageClass();
   const uid = state.user.uid;
 
   const [gSnap, bSnap] = await Promise.all([
     isStaff
-      ? getDocs(query(collection(db, "grades"), where("classId", "==", classId)))
-      : getDocs(query(collection(db, "grades"), where("parentId", "==", uid))),
+      ? getDocs(query(collection(db, "grades"), where("schoolId", "==", sid), where("classId", "==", classId)))
+      : getDocs(query(collection(db, "grades"), where("schoolId", "==", sid), where("parentId", "==", uid))),
     isStaff
-      ? getDocs(query(collection(db, "badges"), where("classId", "==", classId)))
-      : getDocs(query(collection(db, "badges"), where("parentId", "==", uid)))
+      ? getDocs(query(collection(db, "badges"), where("schoolId", "==", sid), where("classId", "==", classId)))
+      : getDocs(query(collection(db, "badges"), where("schoolId", "==", sid), where("parentId", "==", uid)))
   ]);
 
   state.activeGrades = gSnap.docs
@@ -1368,7 +1536,7 @@ function renderBadgesList() {
   });
 }
 
-// ================== 11. الجداول وبطاقة الأقساط + حفظ الوصل كصورة لولي الأمر ==================
+// ================== 12. الجداول وبطاقة الأقساط + حفظ الوصل كصورة لولي الأمر ==================
 function openScheduleModal(editItem = null) {
   pendingSchImgFile = null;
   $("schImgInput").value = "";
@@ -1424,7 +1592,8 @@ $("schRemoveImgBtn")?.addEventListener("click", async () => {
 
 $("scheduleForm")?.addEventListener("submit", async (e) => {
   e.preventDefault();
-  if (!state.activeClassId) return;
+  const sid = getSid();
+  if (!state.activeClassId || !sid) return;
 
   const editId = ($("schEditId").value || "").trim();
   const title = ($("schTitleInput").value || "").trim();
@@ -1454,6 +1623,7 @@ $("scheduleForm")?.addEventListener("submit", async (e) => {
     }
 
     const payload = {
+      schoolId: sid,
       classId: state.activeClassId,
       title: title || "جدول بدون عنوان",
       description,
@@ -1482,7 +1652,10 @@ $("scheduleForm")?.addEventListener("submit", async (e) => {
 $("searchSchedulesInput")?.addEventListener("input", renderSchedulesList);
 
 async function loadSchedulesForClass(classId) {
-  const snap = await getDocs(query(collection(db, "schedules"), where("classId", "==", classId)));
+  const sid = getSid();
+  const snap = await getDocs(
+    query(collection(db, "schedules"), where("schoolId", "==", sid), where("classId", "==", classId))
+  );
   state.activeSchedules = snap.docs
     .map((d) => ({ id: d.id, ...d.data() }))
     .sort((a, b) => (b.updatedAt?.toMillis?.() || b.createdAt?.toMillis?.() || 0) - (a.updatedAt?.toMillis?.() || a.createdAt?.toMillis?.() || 0));
@@ -1666,7 +1839,7 @@ function renderParentStudentCards() {
   });
 }
 
-// ================== 12. المحادثات الفورية + عدّاد الرسائل غير المقروءة ==================
+// ================== 13. المحادثات الفورية + عدّاد الرسائل غير المقروءة ==================
 $("searchChatsInput")?.addEventListener("input", renderChatsList);
 
 function makeChatId(classId, uidA, uidB) {
@@ -1862,7 +2035,8 @@ $("chatFileInput")?.addEventListener("change", (e) => {
 
 $("chatForm")?.addEventListener("submit", async (e) => {
   e.preventDefault();
-  if (!activeChatMeta) return;
+  const sid = getSid();
+  if (!activeChatMeta || !sid) return;
 
   const text = ($("chatInput").value || "").trim();
   if (!text && !pendingChatAttachment) return;
@@ -1891,6 +2065,7 @@ $("chatForm")?.addEventListener("submit", async (e) => {
     await setDoc(
       doc(db, "chats", activeChatMeta.chatId),
       {
+        schoolId: sid,
         classId: state.activeClassId,
         participants: [myId, peerId],
         lastMessage: previewTxt,
@@ -1905,6 +2080,7 @@ $("chatForm")?.addEventListener("submit", async (e) => {
     );
 
     await addDoc(collection(db, "chats", activeChatMeta.chatId, "messages"), {
+      schoolId: sid,
       senderId: myId,
       senderName: state.profile.name || "",
       text,
