@@ -1052,3 +1052,30 @@ main { max-width: 980px; margin: 0 auto; padding: 16px 12px 120px; }
   line-height: 1.7;
   white-space: pre-line;
 }
+/* ================== تنسيقات المدارس المتعددة وشاشة التجميد ================== */
+.pcard-badge.danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.frozen-card {
+  border-color: rgba(220, 38, 38, 0.35);
+  background: linear-gradient(180deg, var(--danger-soft) 0%, var(--bg-card) 42%);
+}
+.frozen-screen {
+  max-width: 480px;
+  margin: 48px auto;
+  text-align: center;
+  padding: 36px 24px;
+}
+.frozen-screen-icon {
+  width: 74px;
+  height: 74px;
+  border-radius: 22px;
+  margin: 0 auto 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 36px;
+  background: var(--danger-soft);
+  color: var(--danger);
+}
