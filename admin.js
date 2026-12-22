@@ -7,6 +7,7 @@ import {
   toast,
   showAlert,
   hideAlert,
+  confirmAction,
   toEmail,
   cleanLoginDisplay,
   todayISO,
@@ -98,9 +99,8 @@ function renderAdminStats() {
   if ($("statAnnouncements")) $("statAnnouncements").textContent = state.announcements.length;
 }
 
-// ================== 2. ربط أحداث لوحة المدير (مرة واحدة) ==================
+// ================== 2. ربط أحداث لوحة المدير ==================
 function bindAdminEvents() {
-  // التبديل بين تبويبات المدير
   document.querySelectorAll("[data-admtab]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const target = btn.dataset.admtab;
@@ -111,14 +111,10 @@ function bindAdminEvents() {
     });
   });
 
-  // التبليغات العامة
   $("adminAnnForm")?.addEventListener("submit", handleAddAnnouncement);
   $("searchAnnInput")?.addEventListener("input", renderAdminAnnouncements);
-
-  // تنظيف المساحة
   $("runCleanupBtn")?.addEventListener("click", handleRunCleanup);
 
-  // المعلمون
   $("addTeacherAssignBtn")?.addEventListener("click", () => appendTeacherAssignRow($("tAssignmentsList")));
   $("etAddAssignBtn")?.addEventListener("click", () => appendTeacherAssignRow($("etAssignmentsList")));
   $("addTeacherForm")?.addEventListener("submit", handleAddTeacher);
@@ -126,7 +122,6 @@ function bindAdminEvents() {
   $("closeEditTeacherBtn")?.addEventListener("click", () => $("editTeacherModal").classList.add("hidden"));
   $("searchTeachersInput")?.addEventListener("input", renderAdminTeachers);
 
-  // الصفوف وترحيل الطلاب
   $("addClassForm")?.addEventListener("submit", handleAddClass);
   $("editClassForm")?.addEventListener("submit", handleEditClass);
   $("closeEditClassBtn")?.addEventListener("click", () => $("editClassModal").classList.add("hidden"));
@@ -135,7 +130,6 @@ function bindAdminEvents() {
   $("promoteToClass")?.addEventListener("change", updatePromotePreview);
   $("runPromoteBtn")?.addEventListener("click", handlePromoteStudents);
 
-  // الطلاب وولي الأمر
   $("sParentMode")?.addEventListener("change", () => {
     const isExisting = $("sParentMode").value === "existing";
     $("newParentFields").classList.toggle("hidden", isExisting);
@@ -151,7 +145,6 @@ function bindAdminEvents() {
   $("searchAdminStudentsInput")?.addEventListener("input", renderAdminStudents);
   $("syncPhonesBtn")?.addEventListener("click", handleSyncPhones);
 
-  // نافذة الدفعات ووصل القبض PNG
   $("closePaymentModalBtn")?.addEventListener("click", () => {
     activePaymentStudentId = null;
     $("paymentModal").classList.add("hidden");
@@ -159,7 +152,6 @@ function bindAdminEvents() {
   $("addPaymentForm")?.addEventListener("submit", handleAddPayment);
   $("saveOverallReceiptBtn")?.addEventListener("click", handleSaveOverallReceipt);
 
-  // استيراد CSV
   $("downloadCsvTemplateBtn")?.addEventListener("click", downloadCsvTemplate);
   $("startCsvImportBtn")?.addEventListener("click", handleCsvImport);
 }
@@ -234,7 +226,6 @@ function populateAllAdminDropdowns() {
     $("promoteToClass").value = prevTo;
   }
 
-  // تحديث قوائم الصفوف داخل صفوف مواد المعلم الحالية
   $("tAssignmentsList")?.querySelectorAll(".ta-class").forEach((sel) => {
     const val = sel.value;
     sel.innerHTML = classOptionsHtml(true, "— اختر الصف —");
@@ -285,7 +276,13 @@ function renderAdminAnnouncements() {
 
   box.querySelectorAll("[data-del-ann]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      if (!confirm("هل تريد حذف هذا التبليغ؟")) return;
+      const ok = await confirmAction({
+        title: "حذف التبليغ العام",
+        message: "هل أنت متأكد من حذف هذا التبليغ نهائياً من شاشة الجميع؟",
+        confirmText: "نعم، احذف",
+        danger: true
+      });
+      if (!ok) return;
       await deleteDoc(doc(db, "announcements", btn.dataset.delAnn));
       toast("تم حذف التبليغ");
       await loadAdminDashboard();
@@ -300,7 +297,13 @@ async function handleRunCleanup() {
   const cleanPosts = $("cleanPostsChk").checked;
   if (!cleanMsgs && !cleanPosts) return toast("اختر عنصراً واحداً على الأقل للتنظيف", "err");
 
-  if (!confirm(`سيتم حذف العناصر المحددة الأقدم من ${days} يوماً نهائياً. هل تريد المتابعة؟`)) return;
+  const ok = await confirmAction({
+    title: "تأكيد تنظيف المساحة",
+    message: `سيتم حذف العناصر المحددة الأقدم من (${days}) يوماً بشكل نهائي.\nهل تريد المتابعة؟`,
+    confirmText: "نعم، ابدأ التنظيف",
+    danger: true
+  });
+  if (!ok) return;
 
   const btn = $("runCleanupBtn");
   const log = $("cleanupLog");
@@ -384,7 +387,7 @@ function renderWaCredentialsBox(containerId, { roleLabel, name, login, password,
   box.querySelector("[data-close-creds]")?.addEventListener("click", () => box.classList.add("hidden"));
 }
 
-// ================== 7. إدارة المعلمين (مع المواد المتعددة + واتساب) ==================
+// ================== 7. إدارة المعلمين ==================
 function appendTeacherAssignRow(container, subjectVal = "", classIdVal = "") {
   if (!container) return;
   const row = document.createElement("div");
@@ -561,7 +564,14 @@ function renderAdminTeachers() {
 
   box.querySelectorAll("[data-del-teacher]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      if (!confirm("هل تريد حذف هذا المعلم من القائمة؟")) return;
+      const t = state.teachers.find((x) => x.id === btn.dataset.delTeacher);
+      const ok = await confirmAction({
+        title: "حذف المعلم",
+        message: `هل أنت متأكد من حذف المعلم «${t?.name || "المحدد"}» من القائمة؟`,
+        confirmText: "نعم، احذف المعلم",
+        danger: true
+      });
+      if (!ok) return;
       await deleteDoc(doc(db, "users", btn.dataset.delTeacher));
       toast("تم حذف المعلم");
       await loadAdminDashboard();
@@ -603,18 +613,28 @@ async function handleEditTeacher(e) {
   const newPass = ($("etNewPass").value || "").trim();
   const assignments = readAssignmentsFrom($("etAssignmentsList"));
   const subjectStr = [...new Set(assignments.map((a) => a.subject).filter(Boolean))].join("، ");
+  const isDraft = oldTeacher.authCreated === false || oldId.startsWith("draft_");
+
+  if (isDraft && newPass && !phone) {
+    return toast("أدخل رقم الهاتف أو اسم الدخول لتفعيل الحساب", "err");
+  }
+
+  const ok = await confirmAction({
+    title: "تأكيد تعديل بيانات المعلم",
+    message: `هل أنت متأكد من حفظ التعديلات على بيانات المعلم «${name}»؟`,
+    confirmText: "نعم، احفظ التعديلات"
+  });
+  if (!ok) return;
 
   const btn = $("saveEditTeacherBtn");
   btn.disabled = true;
 
   try {
-    const isDraft = oldTeacher.authCreated === false || oldId.startsWith("draft_");
     let finalId = oldId;
     let finalEmail = oldTeacher.email || (phone ? toEmail(phone) : "");
     let authCreated = !isDraft;
 
     if (isDraft && newPass) {
-      if (!phone) throw new Error("أدخل رقم الهاتف أو اسم الدخول لتفعيل الحساب");
       const cred = await createAuthAccount(phone, newPass);
       finalId = cred.uid;
       finalEmail = cred.email;
@@ -631,7 +651,6 @@ async function handleEditTeacher(e) {
         updatedAt: serverTimestamp()
       });
 
-      // نقل ارتباط المعلم في الصفوف من المعرف القديم إلى الجديد
       for (const c of state.classes) {
         const patch = {};
         if (c.teacherId === oldId) patch.teacherId = finalId;
@@ -785,7 +804,14 @@ function renderAdminClasses() {
 
   box.querySelectorAll("[data-del-class]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      if (!confirm("هل تريد حذف هذا الصف؟ (لن يُحذف الطلاب بل يصبحون بدون صف)")) return;
+      const c = state.classes.find((x) => x.id === btn.dataset.delClass);
+      const ok = await confirmAction({
+        title: "حذف الصف",
+        message: `هل أنت متأكد من حذف صف «${c?.name || btn.dataset.delClass}»؟\n(لن يُحذف الطلاب بل سيبقون بدون صف)`,
+        confirmText: "نعم، احذف الصف",
+        danger: true
+      });
+      if (!ok) return;
       await deleteDoc(doc(db, "classes", btn.dataset.delClass));
       toast("تم حذف الصف");
       await loadAdminDashboard();
@@ -813,6 +839,13 @@ async function handleEditClass(e) {
   const extraIds = [...$("ecExtraTeachersCheckboxes").querySelectorAll("input:checked")].map((x) => x.value);
   const teacherIds = [...new Set([teacherId, ...extraIds].filter(Boolean))];
 
+  const ok = await confirmAction({
+    title: "تأكيد تعديل الصف",
+    message: `هل تريد حفظ التعديلات على صف «${name}» ومعلميه؟`,
+    confirmText: "نعم، احفظ التعديلات"
+  });
+  if (!ok) return;
+
   const btn = $("saveEditClassBtn");
   btn.disabled = true;
   try {
@@ -832,7 +865,6 @@ async function handleEditClass(e) {
   }
 }
 
-// أداة ترحيل الطلاب لنهاية السنة الدراسية
 function updatePromotePreview() {
   const info = $("promotePreviewInfo");
   if (!info) return;
@@ -867,14 +899,19 @@ async function handlePromoteStudents() {
   const toName = state.classes.find((c) => c.id === toId)?.name || toId;
   const feeNote = resetFees ? "\nمع تصفير الواصل وسجل الدفعات للعام الجديد." : "\nمع الإبقاء على بيانات الأقساط كما هي.";
 
-  if (!confirm(`تأكيد ترحيل ${targets.length} طالب من «${fromName}» إلى «${toName}»؟${feeNote}`)) return;
+  const ok = await confirmAction({
+    title: "تأكيد ترحيل الطلاب",
+    message: `سيتم ترحيل (${targets.length}) طالب من «${fromName}» إلى «${toName}».${feeNote}`,
+    confirmText: "نعم، رحّل الطلاب",
+    danger: resetFees
+  });
+  if (!ok) return;
 
   const btn = $("runPromoteBtn");
   btn.disabled = true;
   btn.textContent = "جاري ترحيل الطلاب...";
 
   try {
-    // تقسيم التحديثات إلى دفعات (400 وثيقة في كل Batch)
     for (let i = 0; i < targets.length; i += 400) {
       const batch = writeBatch(db);
       const chunk = targets.slice(i, i + 400);
@@ -1138,7 +1175,14 @@ function renderAdminStudents() {
 
   box.querySelectorAll("[data-del-stu]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      if (!confirm("هل تريد حذف بطاقة هذا الطالب نهائياً؟")) return;
+      const s = state.students.find((x) => x.id === btn.dataset.delStu);
+      const ok = await confirmAction({
+        title: "حذف الطالب",
+        message: `هل أنت متأكد من حذف بطاقة الطالب «${s?.name || "المحدد"}» نهائياً؟`,
+        confirmText: "نعم، احذف الطالب",
+        danger: true
+      });
+      if (!ok) return;
       await deleteDoc(doc(db, "students", btn.dataset.delStu));
       toast("تم حذف الطالب");
       await loadAdminDashboard();
@@ -1146,7 +1190,6 @@ function renderAdminStudents() {
   });
 }
 
-// تعديل / إكمال بيانات الطالب وتفعيل حساب ولي الأمر
 function updateEditRemainingPreview() {
   const total = Number($("esTotalFee").value || 0);
   const paid = Number($("esPaidFee").value || 0);
@@ -1192,15 +1235,25 @@ async function handleEditStudent(e) {
   const paidFee = Number($("esPaidFee").value || 0);
   const busInfo = ($("esBusInfo").value || "").trim();
 
+  let parentAuthCreated = Boolean(oldParentId && !oldParentId.startsWith("draft_"));
+  if (!parentAuthCreated && newPass && !parentPhone) {
+    return toast("أدخل رقم هاتف ولي الأمر لتفعيل الحساب", "err");
+  }
+
+  const ok = await confirmAction({
+    title: "تأكيد تعديل بيانات الطالب",
+    message: `هل أنت متأكد من حفظ التعديلات على بيانات الطالب «${name}» وولي أمره؟`,
+    confirmText: "نعم، احفظ التعديلات"
+  });
+  if (!ok) return;
+
   const btn = $("saveEditStudentBtn");
   btn.disabled = true;
 
   try {
     let finalParentId = oldParentId;
-    let parentAuthCreated = Boolean(oldParentId && !oldParentId.startsWith("draft_"));
 
     if (!parentAuthCreated && newPass) {
-      if (!parentPhone) throw new Error("أدخل رقم هاتف ولي الأمر لتفعيل الحساب");
       const cred = await createAuthAccount(parentPhone, newPass);
       finalParentId = cred.uid;
       parentAuthCreated = true;
@@ -1214,7 +1267,6 @@ async function handleEditStudent(e) {
         updatedAt: serverTimestamp()
       });
 
-      // ربط أي إخوة كانوا على نفس الحساب المسودة القديم
       if (oldParentId && oldParentId.startsWith("draft_")) {
         const siblings = state.students.filter((st) => st.parentId === oldParentId && st.id !== sid);
         for (const sib of siblings) {
@@ -1365,10 +1417,18 @@ function renderPaymentModalContent() {
 
   listBox.querySelectorAll("[data-del-pay]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      if (!confirm("حذف هذه الدفعة وخصمها من المبلغ الواصل؟")) return;
       const targetId = btn.dataset.delPay;
       const oldList = Array.isArray(stu.payments) ? stu.payments : [];
       const removed = oldList.find((x) => x.id === targetId);
+
+      const ok = await confirmAction({
+        title: "حذف الدفعة المالية",
+        message: `هل أنت متأكد من حذف دفعة بقيمة (${formatMoney(removed?.amount || 0)} دينار) وخصمها من المبلغ الواصل للطالب «${stu.name}»؟`,
+        confirmText: "نعم، احذف الدفعة",
+        danger: true
+      });
+      if (!ok) return;
+
       const nextList = oldList.filter((x) => x.id !== targetId);
       const nextPaid = Math.max(0, Number(stu.paidFee || 0) - Number(removed?.amount || 0));
 
