@@ -1018,3 +1018,37 @@ main { max-width: 980px; margin: 0 auto; padding: 16px 12px 120px; }
   margin-bottom: 9px;
   flex-wrap: wrap;
 }
+/* ================== نافذة التأكيد المخصصة ================== */
+.confirm-box {
+  max-width: 410px;
+  text-align: center;
+  padding: 24px 20px;
+}
+.confirm-icon {
+  width: 60px;
+  height: 60px;
+  border-radius: 18px;
+  margin: 0 auto 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 28px;
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+.confirm-icon.danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.confirm-title {
+  font-size: 17px;
+  font-weight: 800;
+  color: var(--text);
+  margin-bottom: 6px;
+}
+.confirm-msg {
+  font-size: 13.5px;
+  color: var(--text-secondary);
+  line-height: 1.7;
+  white-space: pre-line;
+}
