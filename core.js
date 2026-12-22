@@ -624,8 +624,60 @@ export function renderGlobalAnnouncements(list = state.announcements) {
       .join("")}
   `;
 }
+// ================== 10. نافذة التأكيد المخصصة للحذف والتعديل ==================
+export function confirmAction({
+  title = "تأكيد الإجراء",
+  message = "هل أنت متأكد من المتابعة؟",
+  confirmText = "نعم، تأكيد",
+  cancelText = "إلغاء",
+  danger = false
+} = {}) {
+  const modal = $("confirmModal");
+  if (!modal) return Promise.resolve(window.confirm(message));
 
-// ================== 10. ربط إعدادات الهوية ==================
+  return new Promise((resolve) => {
+    const iconEl = $("confirmIcon");
+    const titleEl = $("confirmTitle");
+    const msgEl = $("confirmMessage");
+    const okBtn = $("confirmOkBtn");
+    const cancelBtn = $("confirmCancelBtn");
+
+    iconEl.textContent = danger ? "⚠️" : "✏️";
+    iconEl.classList.toggle("danger", danger);
+    titleEl.textContent = title;
+    msgEl.textContent = message;
+    okBtn.textContent = confirmText;
+    cancelBtn.textContent = cancelText;
+    okBtn.className = danger ? "btn btn-danger-solid" : "btn btn-primary";
+
+    modal.classList.remove("hidden");
+
+    const cleanup = (result) => {
+      modal.classList.add("hidden");
+      okBtn.removeEventListener("click", onOk);
+      cancelBtn.removeEventListener("click", onCancel);
+      modal.removeEventListener("click", onBackdrop);
+      document.removeEventListener("keydown", onKey);
+      resolve(result);
+    };
+
+    const onOk = () => cleanup(true);
+    const onCancel = () => cleanup(false);
+    const onBackdrop = (e) => {
+      if (e.target === modal) cleanup(false);
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") cleanup(false);
+    };
+
+    okBtn.addEventListener("click", onOk);
+    cancelBtn.addEventListener("click", onCancel);
+    modal.addEventListener("click", onBackdrop);
+    document.addEventListener("keydown", onKey);
+  });
+}
+
+// ================== 11. ربط إعدادات الهوية (مع التأكيد) ==================
 export function bindBrandingControls() {
   $("setSchoolLogoFile")?.addEventListener("change", async (e) => {
     const file = e.target.files[0];
@@ -640,7 +692,14 @@ export function bindBrandingControls() {
     }
   });
 
-  $("removeLogoBtn")?.addEventListener("click", () => {
+  $("removeLogoBtn")?.addEventListener("click", async () => {
+    const ok = await confirmAction({
+      title: "حذف شعار المدرسة",
+      message: "هل أنت متأكد من إزالة شعار المدرسة الحالي؟\n(اضغط حفظ التعديلات بعدها لتثبيت الإزالة)",
+      confirmText: "نعم، أزل الشعار",
+      danger: true
+    });
+    if (!ok) return;
     state.pendingLogoData = "";
     renderLogoBox($("settingsLogoPreview"), "");
     $("removeLogoBtn").classList.add("hidden");
@@ -649,11 +708,19 @@ export function bindBrandingControls() {
 
   $("schoolSettingsForm")?.addEventListener("submit", async (e) => {
     e.preventDefault();
+    const newName = ($("setSchoolName").value || "").trim() || "منصة المدرسة";
+    const ok = await confirmAction({
+      title: "تأكيد تعديل هوية المدرسة",
+      message: `هل تريد حفظ التعديلات الجديدة لاسم وشعار المدرسة («${newName}»)?`,
+      confirmText: "نعم، احفظ التعديلات"
+    });
+    if (!ok) return;
+
     const btn = $("saveSettingsBtn");
     btn.disabled = true;
     try {
       const payload = {
-        name: ($("setSchoolName").value || "").trim() || "منصة المدرسة",
+        name: newName,
         cloudName: ($("setCloudName").value || "").trim(),
         uploadPreset: ($("setUploadPreset").value || "").trim(),
         logoUrl: state.pendingLogoData !== undefined ? state.pendingLogoData : (state.school.logoUrl || ""),
