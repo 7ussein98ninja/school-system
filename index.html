@@ -775,6 +775,19 @@
     </div>
   </div>
 
+  <!-- نافذة التأكيد المخصصة للحذف والتعديل -->
+  <div id="confirmModal" class="modal-backdrop hidden" style="z-index: 95;">
+    <div class="modal-box confirm-box">
+      <div id="confirmIcon" class="confirm-icon">✏️</div>
+      <h3 id="confirmTitle" class="confirm-title">تأكيد الإجراء</h3>
+      <p id="confirmMessage" class="confirm-msg"></p>
+      <div class="grid-2" style="margin-top:16px;">
+        <button type="button" id="confirmOkBtn" class="btn btn-primary">تأكيد</button>
+        <button type="button" id="confirmCancelBtn" class="btn btn-secondary">إلغاء</button>
+      </div>
+    </div>
+  </div>
+
   <!-- معاينة الصور -->
   <div id="lightbox" class="modal-backdrop hidden" onclick="this.classList.add('hidden')">
     <img id="lightboxImg" class="lightbox-img" alt="صورة" />
