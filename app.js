@@ -15,6 +15,7 @@ import {
   formatMoney,
   toWhatsAppUrl,
   openLightbox,
+  downloadReceiptImage,
   translateAuthError,
   uploadMediaSmart,
   initTheme,
@@ -38,7 +39,8 @@ import {
   orderBy,
   onSnapshot,
   serverTimestamp,
-  arrayUnion
+  arrayUnion,
+  increment
 } from "./core.js";
 
 import {
@@ -46,11 +48,11 @@ import {
   setPreviewClassHandler
 } from "./admin.js";
 
-// متغيرات حالة واجهة الصف والدردشة
-let currentAttDraft = {}; // { studentId: { status, note } }
+let currentAttDraft = {};
 let activeChatUnsub = null;
+let unreadChatsUnsub = null;
 let activeChatMeta = null;
-let pendingChatAttachment = null; // { file, isImage }
+let pendingChatAttachment = null;
 let pendingSchImgFile = null;
 let existingSchImgUrl = "";
 let deferredPwaPrompt = null;
@@ -111,6 +113,7 @@ $("loginForm")?.addEventListener("submit", async (e) => {
 
 $("logoutBtn")?.addEventListener("click", async () => {
   closeChatOverlay();
+  stopUnreadChatsListener();
   await fbSignOut(auth);
 });
 
@@ -143,9 +146,12 @@ $("pwdForm")?.addEventListener("submit", async (e) => {
 
 // ================== 3. مراقبة حالة الدخول وتوجيه المستخدم ==================
 onAuthStateChanged(auth, async (user) => {
+  stopUnreadChatsListener();
+
   if (!user) {
     state.user = null;
     state.profile = null;
+    state.unreadByChat = {};
     $("appView").classList.add("hidden");
     $("loginView").classList.remove("hidden");
     return;
@@ -159,7 +165,6 @@ onAuthStateChanged(auth, async (user) => {
     if (userSnap.exists()) {
       state.profile = { id: user.uid, ...userSnap.data() };
     } else {
-      // في حال كان حساب المدير الأول غير مضاف بملف users بعد
       state.profile = {
         id: user.uid,
         role: "admin",
@@ -176,10 +181,9 @@ onAuthStateChanged(auth, async (user) => {
     $("userRolePill").textContent = roleMap[state.profile.role] || state.profile.role;
 
     const isAdmin = state.profile.role === "admin";
-    $("quickBrandEditBtn").classList.toggle("hidden", !isAdmin);
     $("switchAdminBtn").classList.toggle("hidden", !isAdmin);
 
-    // تحميل التبليغات العامة للجميع
+    startUnreadChatsListener(user.uid);
     await loadPublicAnnouncements();
 
     if (isAdmin) {
@@ -191,7 +195,7 @@ onAuthStateChanged(auth, async (user) => {
       await loadClassesForCurrentUser();
     }
   } catch (err) {
-    toast("حدث خطأ أثناء تحميل الحساب: " + err.message, "err");
+    toast("حدث خطأ أثناء تحميل الحساب: " + translateAuthError(err), "err");
   }
 });
 
@@ -201,6 +205,60 @@ async function loadPublicAnnouncements() {
     state.announcements = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
     renderGlobalAnnouncements(state.announcements);
   } catch (_) {}
+}
+
+// ================== 4. نظام إشعارات الرسائل الجديدة الحية ==================
+function stopUnreadChatsListener() {
+  if (unreadChatsUnsub) {
+    unreadChatsUnsub();
+    unreadChatsUnsub = null;
+  }
+}
+
+function startUnreadChatsListener(uid) {
+  stopUnreadChatsListener();
+  const qChats = query(collection(db, "chats"), where("participants", "array-contains", uid));
+  unreadChatsUnsub = onSnapshot(
+    qChats,
+    (snap) => {
+      const nextMap = {};
+      snap.docs.forEach((d) => {
+        const data = d.data();
+        const cnt = Number(data.unread?.[uid] || 0);
+        const peerId = (data.participants || []).find((p) => p !== uid) || "";
+        nextMap[d.id] = {
+          count: cnt,
+          classId: data.classId || "",
+          peerId,
+          lastMessage: data.lastMessage || "",
+          updatedAt: data.updatedAt || null
+        };
+      });
+      state.unreadByChat = nextMap;
+      updateUnreadBadgesUI();
+      if (state.activeClassId) {
+        renderClassChips();
+        renderChatsList();
+      }
+    },
+    () => {}
+  );
+}
+
+function getUnreadCountForClass(classId) {
+  let sum = 0;
+  Object.values(state.unreadByChat || {}).forEach((item) => {
+    if (!classId || item.classId === classId) sum += Number(item.count || 0);
+  });
+  return sum;
+}
+
+function updateUnreadBadgesUI() {
+  const badge = $("chatsUnreadBadge");
+  if (!badge) return;
+  const count = state.activeClassId ? getUnreadCountForClass(state.activeClassId) : getUnreadCountForClass(null);
+  badge.textContent = count > 99 ? "99+" : String(count);
+  badge.classList.toggle("hidden", count <= 0);
 }
 
 // التبديل بين لوحة المدير ومعاينة الصفوف
@@ -227,30 +285,37 @@ $("switchAdminBtn")?.addEventListener("click", () => {
   else openClassPreviewFromAdmin();
 });
 
-// ================== 4. تحميل الصفوف المتاحة للمستخدم ==================
+// ================== 5. تحميل الصفوف (متوافق مع قواعد الأمان المشددة) ==================
 function canManageClass() {
   return state.profile?.role === "admin" || state.profile?.role === "teacher";
 }
 
 async function loadClassesForCurrentUser(preferredClassId = null) {
+  const uid = state.user.uid;
+  const role = state.profile.role;
+  const isStaff = role === "admin" || role === "teacher";
+
+  // ولي الأمر يقرأ أبناءه ومعلمي المدرسة فقط (لا يقرأ بيانات طلاب آخرين نهائياً)
   const [clsSnap, usersSnap, stuSnap] = await Promise.all([
     getDocs(collection(db, "classes")),
-    getDocs(collection(db, "users")),
-    getDocs(collection(db, "students"))
+    isStaff
+      ? getDocs(collection(db, "users"))
+      : getDocs(query(collection(db, "users"), where("role", "==", "teacher"))),
+    isStaff
+      ? getDocs(collection(db, "students"))
+      : getDocs(query(collection(db, "students"), where("parentId", "==", uid)))
   ]);
 
   const allClasses = clsSnap.docs
     .map((d) => ({ id: d.id, ...d.data() }))
     .sort((a, b) => (a.name || a.id).localeCompare(b.name || b.id, "ar"));
-  const allUsers = usersSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-  state.teachers = allUsers.filter((u) => u.role === "teacher");
-  state.parents = allUsers.filter((u) => u.role === "parent");
+
+  const fetchedUsers = usersSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  state.teachers = fetchedUsers.filter((u) => u.role === "teacher");
+  state.parents = isStaff ? fetchedUsers.filter((u) => u.role === "parent") : [state.profile];
   state.students = stuSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
 
-  const uid = state.user.uid;
-  const role = state.profile.role;
   let visibleClasses = [];
-
   if (role === "admin") {
     visibleClasses = allClasses;
   } else if (role === "teacher") {
@@ -262,17 +327,12 @@ async function loadClassesForCurrentUser(preferredClassId = null) {
         assignClassIds.has(c.id)
     );
   } else {
-    // ولي الأمر: يرى الصفوف التي فيها أبناؤه فقط
-    const myKidsClassIds = new Set(
-      state.students.filter((s) => s.parentId === uid).map((s) => s.classId).filter(Boolean)
-    );
+    const myKidsClassIds = new Set(state.students.map((s) => s.classId).filter(Boolean));
     visibleClasses = allClasses.filter((c) => myKidsClassIds.has(c.id));
   }
 
   state.classes = visibleClasses;
 
-  // إظهار / إخفاء عناصر الإدارة والمعلم
-  const isStaff = canManageClass();
   $("studentsTabBtn").classList.toggle("hidden", !isStaff);
   $("teacherPostBox").classList.toggle("hidden", !isStaff);
   $("teacherAttendanceBox").classList.toggle("hidden", !isStaff);
@@ -301,13 +361,16 @@ async function loadClassesForCurrentUser(preferredClassId = null) {
 
 function renderClassChips() {
   const bar = $("classBar");
+  if (!bar) return;
   bar.innerHTML = state.classes
-    .map(
-      (c) => `
-    <button class="chip ${c.id === state.activeClassId ? "active" : ""}" data-select-class="${esc(c.id)}">
-      🏫 ${esc(c.name || c.id)}
-    </button>`
-    )
+    .map((c) => {
+      const unread = getUnreadCountForClass(c.id);
+      return `
+      <button class="chip ${c.id === state.activeClassId ? "active" : ""}" data-select-class="${esc(c.id)}">
+        🏫 ${esc(c.name || c.id)}
+        ${unread > 0 ? `<span class="unread-pill" style="margin-right:4px;">${unread}</span>` : ""}
+      </button>`;
+    })
     .join("");
 
   bar.querySelectorAll("[data-select-class]").forEach((btn) => {
@@ -318,6 +381,7 @@ function renderClassChips() {
 async function selectActiveClass(classId) {
   state.activeClassId = classId;
   renderClassChips();
+  updateUnreadBadgesUI();
 
   const cls = state.classes.find((c) => c.id === classId);
   if (!cls) return;
@@ -326,7 +390,6 @@ async function selectActiveClass(classId) {
     .filter((s) => s.classId === classId)
     .sort((a, b) => (a.name || "").localeCompare(b.name || "", "ar"));
 
-  // تحديث البنر العلوي للصف
   $("classHeroBanner").classList.remove("hidden");
   $("heroClassName").textContent = cls.name || cls.id;
   const mainT = state.teachers.find((t) => t.id === cls.teacherId);
@@ -342,25 +405,21 @@ async function selectActiveClass(classId) {
     $("heroStudentCountLbl").textContent = myKids.length > 1 ? "أبناؤك في الصف" : "ابنك في الصف";
   }
 
-  // تعبئة قوائم الطلاب للدرجات والأوسمة
   const stuOpts =
     `<option value="">— اختر الطالب —</option>` +
     state.activeClassStudents.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join("");
   if ($("gStudentSelect")) $("gStudentSelect").innerHTML = stuOpts;
   if ($("bStudentSelect")) $("bStudentSelect").innerHTML = stuOpts;
 
-  // تعيين تاريخ اليوم للغيابات
   if ($("attDateInput") && !$("attDateInput").value) {
     $("attDateInput").value = todayISO();
   }
 
-  // تهيئة حقول الدرجات إن كانت فارغة
   if ($("gFieldsContainer") && !$("gFieldsContainer").children.length) {
     appendGradeFieldRow("الشهر الأول", "");
     appendGradeFieldRow("الشهر الثاني", "");
   }
 
-  // تحميل بيانات كل التبويبات لهذا الصف بالتوازي
   await Promise.all([
     loadPostsForClass(classId),
     loadAttendanceForClass(classId),
@@ -373,7 +432,7 @@ async function selectActiveClass(classId) {
   renderChatsList();
 }
 
-// ================== 5. التنقل بين تبويبات الصف ==================
+// ================== 6. التنقل بين تبويبات الصف ==================
 document.querySelectorAll("[data-tab]").forEach((btn) => {
   btn.addEventListener("click", () => {
     const tab = btn.dataset.tab;
@@ -384,7 +443,7 @@ document.querySelectorAll("[data-tab]").forEach((btn) => {
   });
 });
 
-// ================== 6. تبويب المجتمع (الواجبات والتبليغات + بحث + المشاهدات) ==================
+// ================== 7. تبويب المجتمع ==================
 $("postForm")?.addEventListener("submit", async (e) => {
   e.preventDefault();
   if (!state.activeClassId) return toast("اختر صفاً أولاً", "err");
@@ -427,7 +486,7 @@ $("postForm")?.addEventListener("submit", async (e) => {
     toast("تم النشر في مجتمع الصف");
     await loadPostsForClass(state.activeClassId);
   } catch (err) {
-    toast("فشل النشر: " + err.message, "err");
+    toast("فشل النشر: " + translateAuthError(err), "err");
   } finally {
     btn.disabled = false;
     btn.textContent = "نشر في مجتمع الصف";
@@ -559,7 +618,7 @@ function renderPostsList() {
 
 $("closeSeenModalBtn")?.addEventListener("click", () => $("seenModal").classList.add("hidden"));
 
-// ================== 7. تبويب دليل طلاب الصف (للمعلم والمدير + بحث + واتساب + دردشة) ==================
+// ================== 8. دليل طلاب الصف للمعلم ==================
 $("searchTeacherStudentsInput")?.addEventListener("input", renderTeacherStudentsDirectory);
 
 function renderTeacherStudentsDirectory() {
@@ -589,6 +648,7 @@ function renderTeacherStudentsDirectory() {
       const pName = s.parentName || p?.name || "غير مسجل";
       const pPhone = s.parentPhone || p?.phone || cleanLoginDisplay(p?.email) || "";
       const wa = toWhatsAppUrl(pPhone, `السلام عليكم، بخصوص الطالب ${s.name || ""}`);
+      const hasRealParent = s.parentId && !s.parentId.startsWith("draft_");
 
       return `
       <div class="profile-card">
@@ -614,7 +674,7 @@ function renderTeacherStudentsDirectory() {
         <div class="pcard-foot">
           ${wa ? `<a href="${wa}" target="_blank" class="btn btn-wa btn-sm" style="text-decoration:none;">💬 واتساب</a>` : ""}
           ${
-            s.parentId
+            hasRealParent
               ? `<button class="btn btn-primary btn-sm" data-chat-peer="${esc(s.parentId)}" data-chat-name="${esc(pName)}" data-chat-sub="ولي أمر: ${esc(s.name)}">📩 محادثة داخل المنصة</button>`
               : ""
           }
@@ -630,7 +690,7 @@ function renderTeacherStudentsDirectory() {
   });
 }
 
-// ================== 8. تبويب الغيابات (تسجيل + خانة السجل السفلي + تعديل في حالة الخطأ + بحث) ==================
+// ================== 9. الغيابات + تبليغ الغياب الفوري عبر واتساب ==================
 $("attDateInput")?.addEventListener("change", () => {
   if (state.activeClassId) loadAttendanceForClass(state.activeClassId);
 });
@@ -671,7 +731,7 @@ $("saveAttBtn")?.addEventListener("click", async () => {
     toast(`تم حفظ غيابات يوم ${date} بنجاح`);
     renderSavedAttendanceLog();
   } catch (err) {
-    toast("فشل حفظ الغيابات: " + err.message, "err");
+    toast("فشل حفظ الغيابات: " + translateAuthError(err), "err");
   } finally {
     btn.disabled = false;
   }
@@ -698,7 +758,6 @@ async function loadAttendanceForClass(classId) {
     renderAttendanceTakeList();
     renderSavedAttendanceLog();
   } else {
-    // واجهة ولي الأمر للغيابات
     await renderParentAttendanceView(classId);
   }
 }
@@ -748,7 +807,6 @@ function renderAttendanceTakeList() {
   });
 }
 
-// الخانة السفلية للغيابات المسجّلة: اسم الطالب + حالته (حاضر/غائب/مجاز) + زر تعديل مباشر
 function renderSavedAttendanceLog() {
   const date = $("attDateInput")?.value || todayISO();
   if ($("attLogDateLabel")) $("attLogDateLabel").textContent = date;
@@ -796,9 +854,32 @@ function renderSavedAttendanceLog() {
     return;
   }
 
+  const clsName = state.classes.find((c) => c.id === state.activeClassId)?.name || state.activeClassId || "";
+  const schoolName = state.school?.name || "المدرسة";
+
   listBox.innerHTML = filtered
     .map((item, idx) => {
       const sm = statusMeta[item.status] || statusMeta.present;
+      let absentWaBtn = "";
+
+      if (item.status === "absent") {
+        const stu = state.activeClassStudents.find((s) => s.id === item.studentId);
+        const p = stu ? state.parents.find((x) => x.id === stu.parentId) : null;
+        const phone = stu?.parentPhone || p?.phone || cleanLoginDisplay(p?.email) || "";
+        const waMsg = [
+          `السلام عليكم ورحمة الله وبركاته`,
+          `إشعار غياب من ${schoolName} 🎓`,
+          `نود إعلامكم بتغيب الطالب: ${item.studentName}`,
+          `الصف: ${clsName}`,
+          `التاريخ: ${date}`,
+          `يرجى المتابعة وإبلاغ الإدارة في حال وجود عذر، وشكراً لتعاونكم.`
+        ].join("\n");
+        const waUrl = toWhatsAppUrl(phone, waMsg);
+        if (waUrl) {
+          absentWaBtn = `<a href="${waUrl}" target="_blank" class="btn btn-wa btn-sm" style="text-decoration:none;">💬 تبليغ غياب</a>`;
+        }
+      }
+
       return `
       <div class="list-row">
         <div class="row-left">
@@ -810,6 +891,7 @@ function renderSavedAttendanceLog() {
         </div>
         <div class="row-actions">
           <span class="status-pill ${sm.cls}">${sm.label}</span>
+          ${absentWaBtn}
           <button type="button" class="btn btn-outline btn-sm" data-edit-att="${esc(item.studentId)}">✏️ تعديل</button>
         </div>
       </div>`;
@@ -872,7 +954,7 @@ $("editAttForm")?.addEventListener("submit", async (e) => {
     renderAttendanceTakeList();
     renderSavedAttendanceLog();
   } catch (err) {
-    toast("فشل التعديل: " + err.message, "err");
+    toast("فشل التعديل: " + translateAuthError(err), "err");
   } finally {
     btn.disabled = false;
   }
@@ -943,7 +1025,7 @@ async function renderParentAttendanceView(classId) {
     .join("");
 }
 
-// ================== 9. تبويب الدرجات الحرة الديناميكية والأوسمة + بحث ==================
+// ================== 10. الدرجات الحرة والأوسمة ==================
 function appendGradeFieldRow(titleVal = "", scoreVal = "") {
   const container = $("gFieldsContainer");
   if (!container) return;
@@ -960,11 +1042,8 @@ function appendGradeFieldRow(titleVal = "", scoreVal = "") {
 
 $("addGradeFieldBtn")?.addEventListener("click", () => appendGradeFieldRow("", ""));
 
-// أزرار الإضافة السريعة لعناوين الدرجات
 $("gQuickChips")?.querySelectorAll(".quick-chip").forEach((chip) => {
-  chip.addEventListener("click", () => {
-    appendGradeFieldRow(chip.dataset.qtitle || "", "");
-  });
+  chip.addEventListener("click", () => appendGradeFieldRow(chip.dataset.qtitle || "", ""));
 });
 
 function resetGradeForm() {
@@ -993,9 +1072,7 @@ $("addGradeForm")?.addEventListener("submit", async (e) => {
   $("gFieldsContainer").querySelectorAll(".grade-row").forEach((row) => {
     const label = (row.querySelector(".gf-title")?.value || "").trim();
     const score = (row.querySelector(".gf-score")?.value || "").trim();
-    if (label || score) {
-      fields.push({ label: label || "درجة", score: score || "—" });
-    }
+    if (label || score) fields.push({ label: label || "درجة", score: score || "—" });
   });
 
   if (!studentId && !subject && !fields.length) {
@@ -1029,13 +1106,12 @@ $("addGradeForm")?.addEventListener("submit", async (e) => {
     resetGradeForm();
     await loadGradesAndBadgesForClass(state.activeClassId);
   } catch (err) {
-    toast("فشل حفظ الدرجات: " + err.message, "err");
+    toast("فشل حفظ الدرجات: " + translateAuthError(err), "err");
   } finally {
     btn.disabled = false;
   }
 });
 
-// منح وسام تقييم سلوكي
 $("addBadgeForm")?.addEventListener("submit", async (e) => {
   e.preventDefault();
   const studentId = $("bStudentSelect").value || "";
@@ -1059,7 +1135,7 @@ $("addBadgeForm")?.addEventListener("submit", async (e) => {
     toast("تم إرسال الوسام لولي الأمر");
     await loadGradesAndBadgesForClass(state.activeClassId);
   } catch (err) {
-    toast("فشل الإرسال: " + err.message, "err");
+    toast("فشل الإرسال: " + translateAuthError(err), "err");
   }
 });
 
@@ -1067,17 +1143,27 @@ $("searchGradesInput")?.addEventListener("input", renderGradesList);
 $("searchBadgesInput")?.addEventListener("input", renderBadgesList);
 
 async function loadGradesAndBadgesForClass(classId) {
+  const isStaff = canManageClass();
+  const uid = state.user.uid;
+
+  // متوافق تماماً مع قواعد الأمان المشددة: ولي الأمر يجلب درجات وأوسمة أبنائه فقط
   const [gSnap, bSnap] = await Promise.all([
-    getDocs(query(collection(db, "grades"), where("classId", "==", classId))),
-    getDocs(query(collection(db, "badges"), where("classId", "==", classId)))
+    isStaff
+      ? getDocs(query(collection(db, "grades"), where("classId", "==", classId)))
+      : getDocs(query(collection(db, "grades"), where("parentId", "==", uid))),
+    isStaff
+      ? getDocs(query(collection(db, "badges"), where("classId", "==", classId)))
+      : getDocs(query(collection(db, "badges"), where("parentId", "==", uid)))
   ]);
 
   state.activeGrades = gSnap.docs
     .map((d) => ({ id: d.id, ...d.data() }))
+    .filter((g) => g.classId === classId)
     .sort((a, b) => (b.updatedAt?.toMillis?.() || b.createdAt?.toMillis?.() || 0) - (a.updatedAt?.toMillis?.() || a.createdAt?.toMillis?.() || 0));
 
   state.activeBadges = bSnap.docs
     .map((d) => ({ id: d.id, ...d.data() }))
+    .filter((b) => b.classId === classId)
     .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
 
   renderGradesList();
@@ -1089,11 +1175,9 @@ function renderGradesList() {
   if (!box) return;
 
   const isStaff = canManageClass();
-  const myKidIds = new Set(state.activeClassStudents.filter((s) => s.parentId === state.user.uid).map((s) => s.id));
   const q = normSearch($("searchGradesInput")?.value || "");
 
   const filtered = state.activeGrades.filter((g) => {
-    if (!isStaff && !myKidIds.has(g.studentId) && g.parentId !== state.user.uid) return false;
     if (!q) return true;
     const fieldsTxt = (g.fields || []).map((f) => `${f.label} ${f.score}`).join(" ");
     return normSearch(`${g.studentName || ""} ${g.subject || ""} ${fieldsTxt} ${g.note || ""}`).includes(q);
@@ -1106,7 +1190,6 @@ function renderGradesList() {
 
   box.innerHTML = filtered
     .map((g, idx) => {
-      // توافق مع أي درجات قديمة إن وجدت
       const fields = Array.isArray(g.fields) && g.fields.length
         ? g.fields
         : g.score
@@ -1139,11 +1222,7 @@ function renderGradesList() {
                   .join("")
               : `<div class="info-cell full"><div class="info-val">لا توجد حقول مضافة</div></div>`
           }
-          ${
-            g.note
-              ? `<div class="info-cell full"><div class="info-lbl">ملاحظة المعلم</div><div class="info-val">${esc(g.note)}</div></div>`
-              : ""
-          }
+          ${g.note ? `<div class="info-cell full"><div class="info-lbl">ملاحظة المعلم</div><div class="info-val">${esc(g.note)}</div></div>` : ""}
         </div>
         ${
           isStaff
@@ -1171,11 +1250,8 @@ function renderGradesList() {
 
       $("gFieldsContainer").innerHTML = "";
       const fields = Array.isArray(g.fields) && g.fields.length ? g.fields : [];
-      if (fields.length) {
-        fields.forEach((f) => appendGradeFieldRow(f.label || "", f.score || ""));
-      } else {
-        appendGradeFieldRow("", "");
-      }
+      if (fields.length) fields.forEach((f) => appendGradeFieldRow(f.label || "", f.score || ""));
+      else appendGradeFieldRow("", "");
       $("teacherGradesBox").scrollIntoView({ behavior: "smooth" });
     });
   });
@@ -1195,11 +1271,9 @@ function renderBadgesList() {
   if (!box) return;
 
   const isStaff = canManageClass();
-  const myKidIds = new Set(state.activeClassStudents.filter((s) => s.parentId === state.user.uid).map((s) => s.id));
   const q = normSearch($("searchBadgesInput")?.value || "");
 
   const filtered = state.activeBadges.filter((b) => {
-    if (!isStaff && !myKidIds.has(b.studentId) && b.parentId !== state.user.uid) return false;
     if (!q) return true;
     return normSearch(`${b.studentName || ""} ${b.badge || ""} ${b.note || ""}`).includes(q);
   });
@@ -1232,7 +1306,7 @@ function renderBadgesList() {
   });
 }
 
-// ================== 10. تبويب الجداول (زر + لإضافة جدول بعنوان ووصف وصورة + تعديل وحذف + بحث) ==================
+// ================== 11. الجداول وبطاقة الأقساط + حفظ الوصل كصورة لولي الأمر ==================
 function openScheduleModal(editItem = null) {
   pendingSchImgFile = null;
   $("schImgInput").value = "";
@@ -1268,8 +1342,7 @@ $("schImgInput")?.addEventListener("change", (e) => {
   const file = e.target.files[0];
   if (!file) return;
   pendingSchImgFile = file;
-  const url = URL.createObjectURL(file);
-  $("schImgPreview").src = url;
+  $("schImgPreview").src = URL.createObjectURL(file);
   $("schImgPreviewWrap").classList.remove("hidden");
 });
 
@@ -1322,7 +1395,7 @@ $("scheduleForm")?.addEventListener("submit", async (e) => {
     $("scheduleModal").classList.add("hidden");
     await loadSchedulesForClass(state.activeClassId);
   } catch (err) {
-    toast("فشل حفظ الجدول: " + err.message, "err");
+    toast("فشل حفظ الجدول: " + translateAuthError(err), "err");
   } finally {
     btn.disabled = false;
   }
@@ -1402,7 +1475,7 @@ function renderSchedulesList() {
   });
 }
 
-// بطاقة الأقساط والخط لولي الأمر داخل تبويب الجدول
+// بطاقة الأقساط والدفعات لولي الأمر مع إمكانية حفظ الوصل كصورة PNG
 function renderParentStudentCards() {
   const box = $("parentStudentCardsSection");
   if (!box) return;
@@ -1417,27 +1490,103 @@ function renderParentStudentCards() {
     return;
   }
 
+  const clsName = state.classes.find((c) => c.id === state.activeClassId)?.name || state.activeClassId || "";
+
   box.innerHTML = myKids
     .map((k) => {
       const total = Number(k.totalFee || 0);
       const paid = Number(k.paidFee || 0);
       const rem = Math.max(0, total - paid);
+      const pays = Array.isArray(k.payments) ? [...k.payments].reverse() : [];
+
       return `
       <div class="card">
-        <div class="card-title">💳 بطاقة الطالب والأقساط — ${esc(k.name)}</div>
+        <div class="card-title">
+          <span>💳 الأقساط والوصولات — ${esc(k.name)}</span>
+          <button type="button" class="btn btn-outline btn-sm" data-parent-sum-rcp="${esc(k.id)}">🖼️ حفظ وصل ملخص كصورة</button>
+        </div>
         <div class="grid-3">
           <div class="stat-card"><div class="stat-num">${formatMoney(total)}</div><div class="stat-label">القسط الكلي</div></div>
           <div class="stat-card stat-green"><div class="stat-num">${formatMoney(paid)}</div><div class="stat-label">المبلغ الواصل</div></div>
           <div class="stat-card ${rem > 0 ? "stat-red" : "stat-green"}"><div class="stat-num">${formatMoney(rem)}</div><div class="stat-label">المتبقي</div></div>
         </div>
-        ${k.busInfo ? `<div class="alert alert-info" style="margin-top:12px; margin-bottom:0;">🚌 معلومات الخط: ${esc(k.busInfo)}</div>` : ""}
+        ${k.busInfo ? `<div class="alert alert-info" style="margin-top:12px;">🚌 معلومات الخط: ${esc(k.busInfo)}</div>` : ""}
+        ${
+          pays.length
+            ? `
+          <div style="margin-top:14px;">
+            <div style="font-size:13.5px; font-weight:800; margin-bottom:8px;">📜 سجل الدفعات المستلمة</div>
+            ${pays
+              .map(
+                (p) => `
+              <div class="pay-item-row">
+                <div class="row-main">
+                  <h4>💵 ${formatMoney(p.amount)} دينار — ${esc(p.date || "")}</h4>
+                  <p>المستلم: ${esc(p.receiver || "الإدارة")} • رقم الوصل: ${esc(p.receiptNo || "—")}</p>
+                </div>
+                <button type="button" class="btn btn-outline btn-sm" data-parent-pay-rcp="${esc(k.id)}|${esc(p.id)}">🖼️ حفظ الوصل</button>
+              </div>`
+              )
+              .join("")}
+          </div>`
+            : ""
+        }
       </div>`;
     })
     .join("");
+
+  box.querySelectorAll("[data-parent-sum-rcp]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const k = myKids.find((x) => x.id === btn.dataset.parentSumRcp);
+      if (!k) return;
+      const total = Number(k.totalFee || 0);
+      const paid = Number(k.paidFee || 0);
+      downloadReceiptImage({
+        studentName: k.name,
+        className: clsName,
+        parentName: k.parentName || state.profile?.name || "",
+        totalFee: total,
+        paidFee: paid,
+        remainingFee: Math.max(0, total - paid),
+        paymentAmount: null,
+        paymentDate: todayISO(),
+        receiver: "الإدارة",
+        note: "كشف خلاصة الأقساط الدراسية"
+      });
+    });
+  });
+
+  box.querySelectorAll("[data-parent-pay-rcp]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const [sid, pid] = btn.dataset.parentPayRcp.split("|");
+      const k = myKids.find((x) => x.id === sid);
+      const pay = (k?.payments || []).find((x) => x.id === pid);
+      if (!k || !pay) return;
+      const total = Number(k.totalFee || 0);
+      const paid = Number(k.paidFee || 0);
+      downloadReceiptImage({
+        studentName: k.name,
+        className: clsName,
+        parentName: k.parentName || state.profile?.name || "",
+        totalFee: total,
+        paidFee: paid,
+        remainingFee: Math.max(0, total - paid),
+        paymentAmount: pay.amount,
+        paymentDate: pay.date || todayISO(),
+        receiptNo: pay.receiptNo || "",
+        receiver: pay.receiver || "الإدارة",
+        note: pay.note || ""
+      });
+    });
+  });
 }
 
-// ================== 11. تبويب المحادثات الفورية + بحث ==================
+// ================== 12. المحادثات الفورية + عدّاد الرسائل غير المقروءة ==================
 $("searchChatsInput")?.addEventListener("input", renderChatsList);
+
+function makeChatId(classId, uidA, uidB) {
+  return `${classId}_${[uidA, uidB].sort().join("_")}`;
+}
 
 function renderChatsList() {
   const box = $("chatsList");
@@ -1445,13 +1594,13 @@ function renderChatsList() {
 
   const q = normSearch($("searchChatsInput")?.value || "");
   const isStaff = canManageClass();
+  const myId = state.user.uid;
   let peers = [];
 
   if (isStaff) {
-    // المعلم/المدير يراسل أولياء أمور طلاب هذا الصف
     const map = new Map();
     state.activeClassStudents.forEach((s) => {
-      if (!s.parentId) return;
+      if (!s.parentId || s.parentId.startsWith("draft_")) return;
       const p = state.parents.find((x) => x.id === s.parentId);
       const name = s.parentName || p?.name || "ولي أمر";
       const phone = s.parentPhone || p?.phone || cleanLoginDisplay(p?.email) || "";
@@ -1468,7 +1617,6 @@ function renderChatsList() {
       phone: p.phone
     }));
   } else {
-    // ولي الأمر يراسل معلمي هذا الصف
     const cls = state.classes.find((c) => c.id === state.activeClassId);
     const teacherIds = new Set([cls?.teacherId, ...(cls?.teacherIds || [])].filter(Boolean));
     state.teachers.forEach((t) => {
@@ -1477,7 +1625,7 @@ function renderChatsList() {
       }
     });
     peers = state.teachers
-      .filter((t) => teacherIds.has(t.id))
+      .filter((t) => teacherIds.has(t.id) && !t.id.startsWith("draft_"))
       .map((t) => {
         const subsForThisClass = (t.assignments || [])
           .filter((a) => a.classId === state.activeClassId)
@@ -1492,14 +1640,21 @@ function renderChatsList() {
       });
   }
 
-  const filtered = peers.filter((p) => !q || normSearch(`${p.name} ${p.sub} ${p.phone}`).includes(q));
+  const enriched = peers
+    .map((p) => {
+      const cid = makeChatId(state.activeClassId, myId, p.id);
+      const meta = state.unreadByChat[cid] || { count: 0, lastMessage: "" };
+      return { ...p, unread: Number(meta.count || 0), lastMessage: meta.lastMessage || "" };
+    })
+    .filter((p) => !q || normSearch(`${p.name} ${p.sub} ${p.phone}`).includes(q))
+    .sort((a, b) => b.unread - a.unread || a.name.localeCompare(b.name, "ar"));
 
-  if (!filtered.length) {
-    box.innerHTML = `<div class="empty">لا توجد جهات اتصال مطابقة في هذا الصف</div>`;
+  if (!enriched.length) {
+    box.innerHTML = `<div class="empty">لا توجد جهات اتصال مفعّلة مطابقة في هذا الصف</div>`;
     return;
   }
 
-  box.innerHTML = filtered
+  box.innerHTML = enriched
     .map((p) => {
       const wa = toWhatsAppUrl(p.phone);
       return `
@@ -1508,10 +1663,11 @@ function renderChatsList() {
           <div class="avatar">${esc((p.name || "م").charAt(0))}</div>
           <div class="row-main">
             <h4>${esc(p.name)}</h4>
-            <p>${esc(p.sub)}</p>
+            <p>${p.lastMessage ? `💬 ${esc(p.lastMessage)} • ` : ""}${esc(p.sub)}</p>
           </div>
         </div>
         <div class="row-actions">
+          ${p.unread > 0 ? `<span class="unread-pill">${p.unread} جديد</span>` : ""}
           ${wa ? `<a href="${wa}" target="_blank" class="btn btn-wa btn-sm" style="text-decoration:none;" onclick="event.stopPropagation()">واتساب</a>` : ""}
           <span class="btn btn-primary btn-sm">💬 فتح</span>
         </div>
@@ -1526,12 +1682,21 @@ function renderChatsList() {
   });
 }
 
+async function markChatRead(chatId) {
+  const myId = state.user?.uid;
+  if (!myId || !chatId) return;
+  if (Number(state.unreadByChat[chatId]?.count || 0) <= 0) return;
+  try {
+    await setDoc(doc(db, "chats", chatId), { unread: { [myId]: 0 } }, { merge: true });
+  } catch (_) {}
+}
+
 function openChatOverlay(peerId, peerName, peerSub) {
   if (!peerId || !state.activeClassId) return;
   closeChatOverlay();
 
   const myId = state.user.uid;
-  const chatId = `${state.activeClassId}_${[myId, peerId].sort().join("_")}`;
+  const chatId = makeChatId(state.activeClassId, myId, peerId);
   activeChatMeta = { chatId, peerId, peerName, peerSub };
 
   $("chatPeerAvatar").textContent = (peerName || "م").charAt(0);
@@ -1540,10 +1705,15 @@ function openChatOverlay(peerId, peerName, peerSub) {
   $("chatMessages").innerHTML = `<div class="empty">جاري تحميل المحادثة...</div>`;
   $("chatOverlay").classList.remove("hidden");
 
+  markChatRead(chatId);
+
   const msgsRef = query(collection(db, "chats", chatId, "messages"), orderBy("createdAt", "asc"));
   activeChatUnsub = onSnapshot(msgsRef, (snap) => {
     const msgs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
     const box = $("chatMessages");
+
+    if (activeChatMeta?.chatId === chatId) markChatRead(chatId);
+
     if (!msgs.length) {
       box.innerHTML = `<div class="empty">ابدأ المحادثة بكتابة رسالة بالأسفل</div>`;
       return;
@@ -1629,18 +1799,28 @@ $("chatForm")?.addEventListener("submit", async (e) => {
       }
     }
 
+    const myId = state.user.uid;
+    const peerId = activeChatMeta.peerId;
+    const previewTxt = text ? text.slice(0, 50) : imageUrl ? "🖼️ صورة" : `📎 ${fileName || "ملف"}`;
+
     await setDoc(
       doc(db, "chats", activeChatMeta.chatId),
       {
         classId: state.activeClassId,
-        participants: [state.user.uid, activeChatMeta.peerId],
+        participants: [myId, peerId],
+        lastMessage: previewTxt,
+        lastSenderId: myId,
+        unread: {
+          [myId]: 0,
+          [peerId]: increment(1)
+        },
         updatedAt: serverTimestamp()
       },
       { merge: true }
     );
 
     await addDoc(collection(db, "chats", activeChatMeta.chatId, "messages"), {
-      senderId: state.user.uid,
+      senderId: myId,
       senderName: state.profile.name || "",
       text,
       imageUrl,
@@ -1652,7 +1832,7 @@ $("chatForm")?.addEventListener("submit", async (e) => {
     $("chatInput").value = "";
     clearChatAttachment();
   } catch (err) {
-    toast("فشل إرسال الرسالة: " + err.message, "err");
+    toast("فشل إرسال الرسالة: " + translateAuthError(err), "err");
   } finally {
     btn.disabled = false;
   }
