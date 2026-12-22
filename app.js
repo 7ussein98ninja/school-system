@@ -8,6 +8,7 @@ import {
   toast,
   showAlert,
   hideAlert,
+  confirmAction,
   toEmail,
   cleanLoginDisplay,
   todayISO,
@@ -47,6 +48,8 @@ import {
   loadAdminDashboard,
   setPreviewClassHandler
 } from "./admin.js";
+
+const ADMIN_EMAIL = "7ussein9819ninja@gmail.com";
 
 let currentAttDraft = {};
 let activeChatUnsub = null;
@@ -135,6 +138,14 @@ $("pwdForm")?.addEventListener("submit", async (e) => {
   if (newPwd.length < 6) {
     return showAlert(msg, "كلمة المرور يجب أن تكون 6 أحرف أو أرقام على الأقل");
   }
+
+  const ok = await confirmAction({
+    title: "تأكيد تغيير كلمة المرور",
+    message: "هل أنت متأكد من تحديث كلمة المرور الخاصة بحسابك الآن؟",
+    confirmText: "نعم، حدّث كلمة المرور"
+  });
+  if (!ok) return;
+
   try {
     await updatePassword(auth.currentUser, newPwd);
     showAlert(msg, "تم تحديث كلمة المرور بنجاح", "ok");
@@ -164,6 +175,9 @@ onAuthStateChanged(auth, async (user) => {
     const userSnap = await getDoc(doc(db, "users", user.uid));
     if (userSnap.exists()) {
       state.profile = { id: user.uid, ...userSnap.data() };
+      if ((user.email || "").toLowerCase() === ADMIN_EMAIL) {
+        state.profile.role = "admin";
+      }
     } else {
       state.profile = {
         id: user.uid,
@@ -261,7 +275,6 @@ function updateUnreadBadgesUI() {
   badge.classList.toggle("hidden", count <= 0);
 }
 
-// التبديل بين لوحة المدير ومعاينة الصفوف
 function openAdminMode() {
   state.isAdminPreviewMode = false;
   $("adminPanel").classList.remove("hidden");
@@ -295,7 +308,6 @@ async function loadClassesForCurrentUser(preferredClassId = null) {
   const role = state.profile.role;
   const isStaff = role === "admin" || role === "teacher";
 
-  // ولي الأمر يقرأ أبناءه ومعلمي المدرسة فقط (لا يقرأ بيانات طلاب آخرين نهائياً)
   const [clsSnap, usersSnap, stuSnap] = await Promise.all([
     getDocs(collection(db, "classes")),
     isStaff
@@ -571,7 +583,14 @@ function renderPostsList() {
 
   box.querySelectorAll("[data-del-post]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      if (!confirm("هل تريد حذف هذا المنشور؟")) return;
+      const p = state.activePosts.find((x) => x.id === btn.dataset.delPost);
+      const ok = await confirmAction({
+        title: "حذف المنشور",
+        message: `هل أنت متأكد من حذف المنشور «${p?.title || "المحدد"}» نهائياً من مجتمع الصف؟`,
+        confirmText: "نعم، احذف المنشور",
+        danger: true
+      });
+      if (!ok) return;
       await deleteDoc(doc(db, "posts", btn.dataset.delPost));
       toast("تم حذف المنشور");
       await loadPostsForClass(state.activeClassId);
@@ -701,6 +720,17 @@ $("saveAttBtn")?.addEventListener("click", async () => {
   if (!state.activeClassId) return;
   const date = $("attDateInput").value || todayISO();
   const docId = `${state.activeClassId}_${date}`;
+
+  // إذا كان سجل هذا اليوم محفوظاً مسبقاً نطلب تأكيد التعديل قبل الاستبدال
+  const alreadySaved = Object.keys(state.activeAttendanceMap || {}).length > 0;
+  if (alreadySaved) {
+    const ok = await confirmAction({
+      title: "تأكيد تعديل سجل الغيابات",
+      message: `سجل الغيابات ليوم (${date}) محفوظ مسبقاً.\nهل أنت متأكد من تحديثه بالتغييرات الجديدة؟`,
+      confirmText: "نعم، حدّث السجل"
+    });
+    if (!ok) return;
+  }
 
   const records = {};
   state.activeClassStudents.forEach((s) => {
@@ -923,13 +953,23 @@ $("editAttForm")?.addEventListener("submit", async (e) => {
   const note = ($("eaNoteInput").value || "").trim();
   const docId = `${state.activeClassId}_${date}`;
 
+  const oldRec = state.activeAttendanceMap[sid] || {};
+  const stuName = oldRec.studentName || state.activeClassStudents.find((s) => s.id === sid)?.name || "الطالب";
+  const statusNames = { present: "حاضر ✅", absent: "غائب ❌", excused: "مجاز 📝" };
+
+  const ok = await confirmAction({
+    title: "تأكيد تعديل حالة الغياب",
+    message: `هل أنت متأكد من تعديل حالة الطالب «${stuName}» ليوم (${date}) إلى «${statusNames[status] || status}»؟`,
+    confirmText: "نعم، احفظ التعديل"
+  });
+  if (!ok) return;
+
   const btn = $("saveEditAttBtn");
   btn.disabled = true;
   try {
-    const oldRec = state.activeAttendanceMap[sid] || {};
     const updatedRec = {
       studentId: sid,
-      studentName: oldRec.studentName || state.activeClassStudents.find((s) => s.id === sid)?.name || "",
+      studentName: stuName,
       status,
       note
     };
@@ -1079,6 +1119,15 @@ $("addGradeForm")?.addEventListener("submit", async (e) => {
     return toast("اختر طالباً أو أضف مادة وحقلاً واحداً على الأقل", "err");
   }
 
+  if (editId) {
+    const ok = await confirmAction({
+      title: "تأكيد تعديل كارت الدرجات",
+      message: `هل أنت متأكد من حفظ التعديلات على درجات الطالب «${stuObj?.name || "المحدد"}» في مادة «${subject || "المحددة"}»؟`,
+      confirmText: "نعم، احفظ التعديلات"
+    });
+    if (!ok) return;
+  }
+
   const btn = $("saveGradeBtn");
   btn.disabled = true;
 
@@ -1146,7 +1195,6 @@ async function loadGradesAndBadgesForClass(classId) {
   const isStaff = canManageClass();
   const uid = state.user.uid;
 
-  // متوافق تماماً مع قواعد الأمان المشددة: ولي الأمر يجلب درجات وأوسمة أبنائه فقط
   const [gSnap, bSnap] = await Promise.all([
     isStaff
       ? getDocs(query(collection(db, "grades"), where("classId", "==", classId)))
@@ -1258,7 +1306,14 @@ function renderGradesList() {
 
   box.querySelectorAll("[data-del-grade]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      if (!confirm("هل تريد حذف كارت الدرجات هذا؟")) return;
+      const g = state.activeGrades.find((x) => x.id === btn.dataset.delGrade);
+      const ok = await confirmAction({
+        title: "حذف كارت الدرجات",
+        message: `هل أنت متأكد من حذف درجات الطالب «${g?.studentName || "المحدد"}» لمادة «${g?.subject || ""}» نهائياً؟`,
+        confirmText: "نعم، احذف الدرجات",
+        danger: true
+      });
+      if (!ok) return;
       await deleteDoc(doc(db, "grades", btn.dataset.delGrade));
       toast("تم حذف الدرجات");
       await loadGradesAndBadgesForClass(state.activeClassId);
@@ -1298,7 +1353,14 @@ function renderBadgesList() {
 
   box.querySelectorAll("[data-del-badge]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      if (!confirm("هل تريد حذف هذا الوسام؟")) return;
+      const b = state.activeBadges.find((x) => x.id === btn.dataset.delBadge);
+      const ok = await confirmAction({
+        title: "حذف الوسام التقييمي",
+        message: `هل أنت متأكد من حذف وسام «${b?.badge || ""}» للطالب «${b?.studentName || "المحدد"}»؟`,
+        confirmText: "نعم، احذف الوسام",
+        danger: true
+      });
+      if (!ok) return;
       await deleteDoc(doc(db, "badges", btn.dataset.delBadge));
       toast("تم حذف الوسام");
       await loadGradesAndBadgesForClass(state.activeClassId);
@@ -1346,7 +1408,14 @@ $("schImgInput")?.addEventListener("change", (e) => {
   $("schImgPreviewWrap").classList.remove("hidden");
 });
 
-$("schRemoveImgBtn")?.addEventListener("click", () => {
+$("schRemoveImgBtn")?.addEventListener("click", async () => {
+  const ok = await confirmAction({
+    title: "إزالة صورة الجدول",
+    message: "هل أنت متأكد من إزالة صورة هذا الجدول؟",
+    confirmText: "نعم، أزل الصورة",
+    danger: true
+  });
+  if (!ok) return;
   pendingSchImgFile = null;
   existingSchImgUrl = "";
   $("schImgInput").value = "";
@@ -1363,6 +1432,15 @@ $("scheduleForm")?.addEventListener("submit", async (e) => {
 
   if (!title && !description && !pendingSchImgFile && !existingSchImgUrl) {
     return toast("أدخل عنوان الجدول أو وصفه أو أضف صورة على الأقل", "err");
+  }
+
+  if (editId) {
+    const ok = await confirmAction({
+      title: "تأكيد تعديل الجدول",
+      message: `هل أنت متأكد من حفظ التعديلات على الجدول «${title || "المحدد"}»؟`,
+      confirmText: "نعم، احفظ التعديلات"
+    });
+    if (!ok) return;
   }
 
   const btn = $("saveScheduleModalBtn");
@@ -1467,7 +1545,14 @@ function renderSchedulesList() {
 
   box.querySelectorAll("[data-del-sch]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      if (!confirm("هل تريد حذف هذا الجدول؟")) return;
+      const item = state.activeSchedules.find((x) => x.id === btn.dataset.delSch);
+      const ok = await confirmAction({
+        title: "حذف الجدول",
+        message: `هل أنت متأكد من حذف الجدول «${item?.title || "المحدد"}» نهائياً؟`,
+        confirmText: "نعم، احذف الجدول",
+        danger: true
+      });
+      if (!ok) return;
       await deleteDoc(doc(db, "schedules", btn.dataset.delSch));
       toast("تم حذف الجدول");
       await loadSchedulesForClass(state.activeClassId);
