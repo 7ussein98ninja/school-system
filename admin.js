@@ -18,6 +18,7 @@ import {
   downloadReceiptImage,
   createAuthAccount,
   translateAuthError,
+  loadSchoolSettings,
   renderGlobalAnnouncements,
   collection,
   doc,
@@ -28,7 +29,6 @@ import {
   deleteDoc,
   query,
   where,
-  orderBy,
   serverTimestamp,
   writeBatch,
   arrayUnion
@@ -42,24 +42,36 @@ export function setPreviewClassHandler(fn) {
   previewClassCallback = fn;
 }
 
-// ================== 1. تحميل بيانات لوحة المدير ==================
+function getSid() {
+  return state.activeSchoolId || "";
+}
+
+// ================== 1. تحميل بيانات لوحة مدير المدرسة ==================
 export async function loadAdminDashboard() {
+  const sid = getSid();
+  if (!sid) {
+    toast("لم يتم تحديد المدرسة النشطة", "err");
+    return;
+  }
+
   if (!adminBound) {
     bindAdminEvents();
     adminBound = true;
   }
 
   try {
+    await loadSchoolSettings(sid);
+
     const [clsSnap, usersSnap, stuSnap, annSnap] = await Promise.all([
-      getDocs(collection(db, "classes")),
-      getDocs(collection(db, "users")),
-      getDocs(collection(db, "students")),
-      getDocs(query(collection(db, "announcements"), orderBy("createdAt", "desc")))
+      getDocs(query(collection(db, "classes"), where("schoolId", "==", sid))),
+      getDocs(query(collection(db, "users"), where("schoolId", "==", sid))),
+      getDocs(query(collection(db, "students"), where("schoolId", "==", sid))),
+      getDocs(query(collection(db, "announcements"), where("schoolId", "==", sid)))
     ]);
 
     state.classes = clsSnap.docs
       .map((d) => ({ id: d.id, ...d.data() }))
-      .sort((a, b) => (a.name || a.id).localeCompare(b.name || b.id, "ar"));
+      .sort((a, b) => (a.name || a.code || a.id).localeCompare(b.name || b.code || b.id, "ar"));
 
     const allUsers = usersSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
     state.teachers = allUsers
@@ -73,7 +85,9 @@ export async function loadAdminDashboard() {
       .map((d) => ({ id: d.id, ...d.data() }))
       .sort((a, b) => (a.name || "").localeCompare(b.name || "", "ar"));
 
-    state.announcements = annSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    state.announcements = annSnap.docs
+      .map((d) => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
 
     renderAdminStats();
     renderGlobalAnnouncements(state.announcements);
@@ -160,7 +174,9 @@ function bindAdminEvents() {
 function classOptionsHtml(includeEmpty = true, emptyLabel = "— بدون صف حالياً —") {
   return (
     (includeEmpty ? `<option value="">${emptyLabel}</option>` : "") +
-    state.classes.map((c) => `<option value="${esc(c.id)}">${esc(c.name || c.id)} (${esc(c.id)})</option>`).join("")
+    state.classes
+      .map((c) => `<option value="${esc(c.id)}">${esc(c.name || c.code || c.id)} (${esc(c.code || c.id)})</option>`)
+      .join("")
   );
 }
 
@@ -210,7 +226,7 @@ function populateAllAdminDropdowns() {
   if ($("filterStudentsClass")) {
     $("filterStudentsClass").innerHTML =
       `<option value="ALL">كل الصفوف</option>` +
-      state.classes.map((c) => `<option value="${esc(c.id)}">${esc(c.name || c.id)}</option>`).join("") +
+      state.classes.map((c) => `<option value="${esc(c.id)}">${esc(c.name || c.code || c.id)}</option>`).join("") +
       `<option value="NONE">بدون صف</option>`;
     $("filterStudentsClass").value = prevFilter;
   }
@@ -236,10 +252,12 @@ function populateAllAdminDropdowns() {
 // ================== 4. التبليغات العامة ==================
 async function handleAddAnnouncement(e) {
   e.preventDefault();
+  const sid = getSid();
   const text = ($("annText").value || "").trim();
   if (!text) return toast("اكتب نص التبليغ أولاً", "err");
   try {
     await addDoc(collection(db, "announcements"), {
+      schoolId: sid,
       text,
       authorName: state.profile?.name || "الإدارة",
       createdAt: serverTimestamp()
@@ -290,8 +308,9 @@ function renderAdminAnnouncements() {
   });
 }
 
-// ================== 5. تنظيف المساحة ==================
+// ================== 5. تنظيف المساحة (خاص بالمدرسة الحالية فقط) ==================
 async function handleRunCleanup() {
+  const sid = getSid();
   const days = Math.max(1, Number($("cleanupDays").value || 15));
   const cleanMsgs = $("cleanMessagesChk").checked;
   const cleanPosts = $("cleanPostsChk").checked;
@@ -299,7 +318,7 @@ async function handleRunCleanup() {
 
   const ok = await confirmAction({
     title: "تأكيد تنظيف المساحة",
-    message: `سيتم حذف العناصر المحددة الأقدم من (${days}) يوماً بشكل نهائي.\nهل تريد المتابعة؟`,
+    message: `سيتم حذف العناصر المحددة الأقدم من (${days}) يوماً بشكل نهائي من هذه المدرسة.\nهل تريد المتابعة؟`,
     confirmText: "نعم، ابدأ التنظيف",
     danger: true
   });
@@ -316,7 +335,7 @@ async function handleRunCleanup() {
     let deletedMsgs = 0;
 
     if (cleanPosts) {
-      const pSnap = await getDocs(collection(db, "posts"));
+      const pSnap = await getDocs(query(collection(db, "posts"), where("schoolId", "==", sid)));
       const oldPosts = pSnap.docs.filter((d) => {
         const ms = d.data().createdAt?.toMillis?.() || 0;
         return ms > 0 && ms < cutoff;
@@ -328,7 +347,7 @@ async function handleRunCleanup() {
     }
 
     if (cleanMsgs) {
-      const cSnap = await getDocs(collection(db, "chats"));
+      const cSnap = await getDocs(query(collection(db, "chats"), where("schoolId", "==", sid)));
       for (const chatDoc of cSnap.docs) {
         const mSnap = await getDocs(collection(db, "chats", chatDoc.id, "messages"));
         for (const m of mSnap.docs) {
@@ -341,7 +360,8 @@ async function handleRunCleanup() {
       }
     }
 
-    await setDoc(doc(db, "settings", "school"), { lastCleanup: serverTimestamp() }, { merge: true });
+    await updateDoc(doc(db, "schools", sid), { lastCleanup: serverTimestamp() });
+    await loadSchoolSettings(sid);
     log.innerHTML = `<div class="alert alert-ok">✅ تم التنظيف بنجاح: حُذف ${deletedPosts} واجب/منشور و ${deletedMsgs} رسالة قديمة.</div>`;
     toast("اكتمل تنظيف المساحة");
   } catch (err) {
@@ -423,6 +443,7 @@ async function syncTeacherToClasses(teacherId, assignments) {
 
 async function handleAddTeacher(e) {
   e.preventDefault();
+  const sid = getSid();
   const msg = $("addTeacherMsg");
   hideAlert(msg);
   $("teacherWaActionBox")?.classList.add("hidden");
@@ -455,6 +476,8 @@ async function handleAddTeacher(e) {
 
     await setDoc(doc(db, "users", uid), {
       role: "teacher",
+      schoolId: sid,
+      isDisabled: false,
       name: name || login || "معلم بدون اسم",
       phone: login,
       email,
@@ -496,7 +519,7 @@ function renderAdminTeachers() {
   if (!box) return;
 
   const q = normSearch($("searchTeachersInput")?.value || "");
-  const classNameMap = new Map(state.classes.map((c) => [c.id, c.name || c.id]));
+  const classNameMap = new Map(state.classes.map((c) => [c.id, c.name || c.code || c.id]));
 
   const filtered = state.teachers.filter((t) => {
     if (!q) return true;
@@ -604,6 +627,7 @@ function openEditTeacherModal(tid) {
 
 async function handleEditTeacher(e) {
   e.preventDefault();
+  const sid = getSid();
   const oldId = $("etId").value;
   const oldTeacher = state.teachers.find((x) => x.id === oldId);
   if (!oldTeacher) return;
@@ -642,6 +666,8 @@ async function handleEditTeacher(e) {
 
       await setDoc(doc(db, "users", finalId), {
         role: "teacher",
+        schoolId: sid,
+        isDisabled: false,
         name,
         phone,
         email: finalEmail,
@@ -692,6 +718,7 @@ async function handleEditTeacher(e) {
 // ================== 8. إدارة الصفوف وترحيل الطلاب ==================
 async function handleAddClass(e) {
   e.preventDefault();
+  const sid = getSid();
   const msg = $("addClassMsg");
   hideAlert(msg);
 
@@ -704,7 +731,8 @@ async function handleAddClass(e) {
     return showAlert(msg, "أدخل اسم الصف أو رمزه على الأقل");
   }
 
-  const classId = rawId || `C_${Date.now().toString().slice(-5)}`;
+  const code = rawId || `C_${Date.now().toString().slice(-5)}`;
+  const classDocId = `${sid}_${code}`;
   const teacherIds = [...new Set([teacherId, ...extraIds].filter(Boolean))];
 
   const btn = $("addClassBtn");
@@ -712,9 +740,11 @@ async function handleAddClass(e) {
 
   try {
     await setDoc(
-      doc(db, "classes", classId),
+      doc(db, "classes", classDocId),
       {
-        name: name || classId,
+        schoolId: sid,
+        code,
+        name: name || code,
         teacherId,
         teacherIds,
         updatedAt: serverTimestamp()
@@ -743,7 +773,7 @@ function renderAdminClasses() {
     const tNames = [teacherMap.get(c.teacherId), ...(c.teacherIds || []).map((id) => teacherMap.get(id))]
       .filter(Boolean)
       .join(" ");
-    return normSearch(`${c.name || ""} ${c.id || ""} ${tNames}`).includes(q);
+    return normSearch(`${c.name || ""} ${c.code || ""} ${c.id || ""} ${tNames}`).includes(q);
   });
 
   if ($("classesCountBadge")) $("classesCountBadge").textContent = `${filtered.length} صف`;
@@ -767,8 +797,8 @@ function renderAdminClasses() {
           <div class="pcard-title-wrap">
             <div class="pcard-index sky">${idx + 1}</div>
             <div style="min-width:0;">
-              <div class="pcard-name">${esc(c.name || c.id)}</div>
-              <div class="pcard-sub">الرمز: ${esc(c.id)}</div>
+              <div class="pcard-name">${esc(c.name || c.code || c.id)}</div>
+              <div class="pcard-sub">الرمز: ${esc(c.code || c.id)}</div>
             </div>
           </div>
           <span class="pcard-badge">${stuCount} طالب</span>
@@ -807,7 +837,7 @@ function renderAdminClasses() {
       const c = state.classes.find((x) => x.id === btn.dataset.delClass);
       const ok = await confirmAction({
         title: "حذف الصف",
-        message: `هل أنت متأكد من حذف صف «${c?.name || btn.dataset.delClass}»؟\n(لن يُحذف الطلاب بل سيبقون بدون صف)`,
+        message: `هل أنت متأكد من حذف صف «${c?.name || c?.code || btn.dataset.delClass}»؟\n(لن يُحذف الطلاب بل سيبقون بدون صف)`,
         confirmText: "نعم، احذف الصف",
         danger: true
       });
@@ -823,7 +853,7 @@ function openEditClassModal(cid) {
   const c = state.classes.find((x) => x.id === cid);
   if (!c) return;
   $("ecId").value = c.id;
-  $("ecIdBadge").textContent = c.id;
+  $("ecIdBadge").textContent = c.code || c.id;
   $("ecName").value = c.name || "";
   $("ecPrimaryTeacher").innerHTML = teacherOptionsHtml();
   $("ecPrimaryTeacher").value = c.teacherId || "";
@@ -834,7 +864,8 @@ function openEditClassModal(cid) {
 async function handleEditClass(e) {
   e.preventDefault();
   const cid = $("ecId").value;
-  const name = ($("ecName").value || "").trim() || cid;
+  const oldC = state.classes.find((x) => x.id === cid);
+  const name = ($("ecName").value || "").trim() || oldC?.code || cid;
   const teacherId = $("ecPrimaryTeacher").value || "";
   const extraIds = [...$("ecExtraTeachersCheckboxes").querySelectorAll("input:checked")].map((x) => x.value);
   const teacherIds = [...new Set([teacherId, ...extraIds].filter(Boolean))];
@@ -940,6 +971,7 @@ async function handlePromoteStudents() {
 // ================== 9. إدارة الطلاب وأولياء الأمور والأقساط ==================
 async function handleAddStudent(e) {
   e.preventDefault();
+  const sid = getSid();
   const msg = $("addStudentMsg");
   hideAlert(msg);
   $("studentWaActionBox")?.classList.add("hidden");
@@ -985,6 +1017,8 @@ async function handleAddStudent(e) {
         createdPass = pPass;
         await setDoc(doc(db, "users", parentId), {
           role: "parent",
+          schoolId: sid,
+          isDisabled: false,
           name: parentName || `ولي أمر ${sName}`,
           phone: parentPhone,
           email: cred.email,
@@ -997,6 +1031,8 @@ async function handleAddStudent(e) {
         parentId = `draft_p_${Date.now()}`;
         await setDoc(doc(db, "users", parentId), {
           role: "parent",
+          schoolId: sid,
+          isDisabled: false,
           name: parentName || `ولي أمر ${sName}`,
           phone: parentPhone,
           email: parentPhone ? toEmail(parentPhone) : "",
@@ -1021,6 +1057,7 @@ async function handleAddStudent(e) {
         : [];
 
     await addDoc(collection(db, "students"), {
+      schoolId: sid,
       name: sName,
       classId,
       parentId,
@@ -1067,7 +1104,7 @@ function renderAdminStudents() {
   const debtFilter = $("filterStudentsDebt")?.value || "ALL";
   const q = normSearch($("searchAdminStudentsInput")?.value || "");
 
-  const classMap = new Map(state.classes.map((c) => [c.id, c.name || c.id]));
+  const classMap = new Map(state.classes.map((c) => [c.id, c.name || c.code || c.id]));
   const parentMap = new Map(state.parents.map((p) => [p.id, p]));
   const schoolName = state.school?.name || "المدرسة";
 
@@ -1224,6 +1261,7 @@ function openEditStudentModal(sid) {
 
 async function handleEditStudent(e) {
   e.preventDefault();
+  const schoolId = getSid();
   const sid = $("esId").value;
   const oldParentId = $("esParentId").value;
   const name = ($("esName").value || "").trim() || "طالب";
@@ -1260,6 +1298,8 @@ async function handleEditStudent(e) {
 
       await setDoc(doc(db, "users", finalParentId), {
         role: "parent",
+        schoolId,
+        isDisabled: false,
         name: parentName || `ولي أمر ${name}`,
         phone: parentPhone,
         email: cred.email,
@@ -1531,6 +1571,7 @@ function downloadCsvTemplate() {
 }
 
 async function handleCsvImport() {
+  const sid = getSid();
   const file = $("csvFileInput")?.files[0];
   const log = $("csvImportLog");
   if (!file) return toast("اختر ملف CSV أولاً", "err");
@@ -1550,14 +1591,23 @@ async function handleCsvImport() {
       if (ph) parentPhoneCache.set(ph, { id: p.id, name: p.name, authCreated: p.authCreated !== false && !p.id.startsWith("draft_") });
     });
 
+    const resolveClassId = (rawCode) => {
+      if (!rawCode) return "";
+      const found = state.classes.find(
+        (c) => c.id === rawCode || c.code === rawCode || c.id === `${sid}_${rawCode}` || c.name === rawCode
+      );
+      return found ? found.id : "";
+    };
+
     let okCount = 0;
     const logs = [];
 
     for (let i = 1; i < lines.length; i++) {
       const cols = lines[i].split(",").map((x) => x.trim().replace(/^"|"$/g, ""));
-      const [sName, classId, pName, pPhone, pPass, totalStr, paidStr, busInfo] = cols;
+      const [sName, rawClassCode, pName, pPhone, pPass, totalStr, paidStr, busInfo] = cols;
       if (!sName) continue;
 
+      const resolvedClassId = resolveClassId(rawClassCode);
       let parentId = "";
       let parentAuthCreated = false;
 
@@ -1572,6 +1622,8 @@ async function handleCsvImport() {
           parentAuthCreated = true;
           await setDoc(doc(db, "users", parentId), {
             role: "parent",
+            schoolId: sid,
+            isDisabled: false,
             name: pName || `ولي أمر ${sName}`,
             phone: pPhone,
             email: cred.email,
@@ -1588,6 +1640,8 @@ async function handleCsvImport() {
         parentId = `draft_p_${Date.now()}_${i}`;
         await setDoc(doc(db, "users", parentId), {
           role: "parent",
+          schoolId: sid,
+          isDisabled: false,
           name: pName || `ولي أمر ${sName}`,
           phone: pPhone || "",
           email: pPhone ? toEmail(pPhone) : "",
@@ -1600,8 +1654,9 @@ async function handleCsvImport() {
       const totalFee = Number(totalStr || 0);
       const paidFee = Number(paidStr || 0);
       await addDoc(collection(db, "students"), {
+        schoolId: sid,
         name: sName,
-        classId: classId || "",
+        classId: resolvedClassId,
         parentId,
         parentName: pName || "",
         parentPhone: pPhone || "",
