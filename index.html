@@ -23,13 +23,13 @@
     <div class="login-orb login-orb-2"></div>
     <div class="login-card">
       <div id="loginLogoBox" class="login-logo-box">🎓</div>
-      <h1 id="loginSchoolTitle">منصة المدرسة</h1>
+      <h1 id="loginSchoolTitle">منصة المدرسة الذكية</h1>
       <p class="sub">بوابة الإدارة والمعلمين وأولياء الأمور</p>
       <div id="loginError" class="alert alert-err hidden"></div>
       <form id="loginForm" novalidate>
         <div class="form-group">
-          <label for="emailInput">اسم الحساب أو رقم الهاتف</label>
-          <input id="emailInput" type="text" placeholder="مثال: admin أو teacher1 أو 0770..." autocomplete="username" />
+          <label for="emailInput">اسم الحساب أو رقم الهاتف أو البريد</label>
+          <input id="emailInput" type="text" placeholder="مثال: 0770... أو البريد الإلكتروني" autocomplete="username" />
         </div>
         <div class="form-group">
           <label for="passwordInput">كلمة المرور</label>
@@ -52,8 +52,8 @@
           <div class="brand-left">
             <div id="headerLogoFrame" class="school-logo-frame">🎓</div>
             <div class="school-brand-text">
-              <div id="headerSchoolName" class="school-brand-name">منصة المدرسة</div>
-              <div class="school-brand-sub">المنصة التعليمية المتكاملة</div>
+              <div id="headerSchoolName" class="school-brand-name">منصة المدرسة الذكية</div>
+              <div id="headerSchoolSub" class="school-brand-sub">المنصة التعليمية المتكاملة</div>
             </div>
           </div>
         </div>
@@ -67,6 +67,7 @@
             <span id="userRolePill" class="user-pill-role">...</span>
           </div>
           <div class="header-actions">
+            <button id="switchSuperAdminBtn" class="icon-btn primary-pill hidden">👑 لوحة المالك</button>
             <button id="switchAdminBtn" class="icon-btn primary-pill hidden">🛡️ لوحة المدير</button>
             <button id="themeToggleBtn" class="icon-btn">🌙 ليلي</button>
             <button id="openPwdModalBtn" class="icon-btn">🔑 كلمة المرور</button>
@@ -79,7 +80,139 @@
     <main>
       <div id="globalAnnouncementsBox" class="announce-banner hidden"></div>
 
-      <!-- ================== أ. لوحة تحكم المدير ================== -->
+      <!-- ================== شاشة التجميد / انتهاء الاشتراك ================== -->
+      <div id="frozenView" class="card frozen-screen hidden">
+        <div class="frozen-screen-icon">❄️</div>
+        <h2 id="frozenTitle" style="font-size:20px; font-weight:800; margin-bottom:10px;">تم تجميد الاشتراك مؤقتاً</h2>
+        <p id="frozenMsg" style="font-size:14px; color:var(--text-secondary); line-height:1.8; margin-bottom:20px;">
+          تم إيقاف صلاحية الدخول لهذه المدرسة مؤقتاً لحين تجديد الاشتراك. جميع بيانات الطلاب والأقساط محفوظة بأمان تام.
+        </p>
+        <button id="frozenLogoutBtn" type="button" class="btn btn-danger-solid" style="max-width:220px; margin:0 auto;">تسجيل الخروج</button>
+      </div>
+
+      <!-- ================== 0. لوحة المالك العام (Super Admin) ================== -->
+      <div id="superAdminPanel" class="hidden">
+        <div class="tabs">
+          <button class="tab-btn active" data-satab="schools">🏫 المدارس والاشتراكات</button>
+          <button class="tab-btn" data-satab="admins">🛡️ مدراء المدارس</button>
+          <button class="tab-btn" data-satab="migrate">🔄 ربط البيانات القديمة</button>
+        </div>
+
+        <!-- المالك 1: إدارة المدارس والاشتراكات -->
+        <div id="satab-schools">
+          <div class="grid-4" style="margin-bottom:16px;">
+            <div class="stat-card"><div class="stat-num" id="saStatTotal">0</div><div class="stat-label">إجمالي المدارس</div></div>
+            <div class="stat-card stat-green"><div class="stat-num" id="saStatActive">0</div><div class="stat-label">مدارس فعّالة</div></div>
+            <div class="stat-card stat-red"><div class="stat-num" id="saStatFrozen">0</div><div class="stat-label">مدارس مجمّدة</div></div>
+            <div class="stat-card stat-sky"><div class="stat-num" id="saStatAdmins">0</div><div class="stat-label">مدراء المدارس</div></div>
+          </div>
+
+          <div class="card">
+            <div class="card-title">➕ إنشاء مدرسة جديدة وتعيين مديرها</div>
+            <div id="saAddSchoolMsg" class="alert hidden"></div>
+            <div id="saAdminWaBox" class="wa-creds-box hidden"></div>
+            <form id="saAddSchoolForm" novalidate>
+              <div class="grid-3">
+                <div class="form-group">
+                  <label>اسم المدرسة</label>
+                  <input id="saSchoolName" placeholder="مثال: مدرسة النور الأهلية" />
+                </div>
+                <div class="form-group">
+                  <label>تاريخ انتهاء الاشتراك (اختياري)</label>
+                  <input id="saSubEnd" type="date" />
+                </div>
+                <div class="form-group">
+                  <label>ملاحظات (اختياري)</label>
+                  <input id="saSchoolNotes" placeholder="اشتراك سنوي، الموقع..." />
+                </div>
+              </div>
+
+              <div style="font-size:13.5px; font-weight:800; color:var(--primary); margin:6px 0 10px;">
+                👤 حساب مدير المدرسة الأول (يمكنك تعيينه الآن أو لاحقاً)
+              </div>
+              <div class="grid-3">
+                <div class="form-group"><label>اسم المدير</label><input id="saAdminName" placeholder="الأستاذ أحمد علي" /></div>
+                <div class="form-group"><label>رقم الهاتف أو البريد</label><input id="saAdminLogin" placeholder="0770xxxxxxx أو email@..." /></div>
+                <div class="form-group"><label>كلمة المرور (6 أحرف فأكثر)</label><input id="saAdminPass" placeholder="مثال: 123456" /></div>
+              </div>
+              <button id="saAddSchoolBtn" type="submit" class="btn btn-primary">🏫 إنشاء المدرسة وتفعيل الحساب</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <div class="card-title">
+              <span>🏫 قائمة المدارس <span id="saSchoolsCountBadge" class="pcard-badge" style="margin-right:6px;">0 مدرسة</span></span>
+              <select id="saFilterSchools" style="width:auto; padding:6px 12px;">
+                <option value="ALL">كل المدارس</option>
+                <option value="ACTIVE">✅ الفعّالة فقط</option>
+                <option value="FROZEN">❄️ المجمّدة فقط</option>
+              </select>
+            </div>
+            <div class="search-box">
+              <input id="saSearchSchools" type="search" placeholder="ابحث باسم المدرسة أو اسم المدير أو الملاحظات..." />
+            </div>
+            <div id="saSchoolsList" class="profile-cards-grid"></div>
+          </div>
+        </div>
+
+        <!-- المالك 2: مدراء المدارس -->
+        <div id="satab-admins" class="hidden">
+          <div class="card">
+            <div class="card-title">➕ تعيين مدير جديد لمدرسة قائمة</div>
+            <div id="saAddAdminMsg" class="alert hidden"></div>
+            <div id="saAdminWaBox2" class="wa-creds-box hidden"></div>
+            <form id="saAddAdminForm" novalidate>
+              <div class="grid-2">
+                <div class="form-group">
+                  <label>اختر المدرسة</label>
+                  <select id="saPickSchoolForAdmin"></select>
+                </div>
+                <div class="form-group">
+                  <label>اسم المدير</label>
+                  <input id="saNewAdminName" placeholder="اسم المدير أو المعاون" />
+                </div>
+              </div>
+              <div class="grid-2">
+                <div class="form-group">
+                  <label>رقم الهاتف أو البريد (للدخول وواتساب)</label>
+                  <input id="saNewAdminLogin" placeholder="0770xxxxxxx أو email@..." />
+                </div>
+                <div class="form-group">
+                  <label>كلمة المرور (6 أحرف فأكثر)</label>
+                  <input id="saNewAdminPass" placeholder="••••••" />
+                </div>
+              </div>
+              <button id="saAddAdminBtn" type="submit" class="btn btn-primary">💾 إنشاء حساب المدير</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <div class="card-title">🛡️ جميع مدراء المدارس (إيقاف / تفعيل / حذف)</div>
+            <div class="search-box">
+              <input id="saSearchAdmins" type="search" placeholder="ابحث باسم المدير أو رقم الهاتف أو اسم المدرسة..." />
+            </div>
+            <div id="saAdminsList" class="profile-cards-grid"></div>
+          </div>
+        </div>
+
+        <!-- المالك 3: ربط البيانات القديمة -->
+        <div id="satab-migrate" class="hidden">
+          <div class="card">
+            <div class="card-title">🔄 ربط بيانات مدرستك السابقة بالنظام الجديد (تُستخدم مرة واحدة)</div>
+            <p style="font-size:13.5px; color:var(--muted); margin-bottom:14px; line-height:1.8;">
+              إذا كانت لديك بيانات سابقة (صفوف، طلاب، معلمون، غيابات، درجات) قبل تفعيل نظام المدارس المتعددة، أنشئ مدرستك الأولى من تبويب «المدارس والاشتراكات» ثم اخترها هنا واضغط زر الربط لنقل كل البيانات القديمة إليها تلقائياً.
+            </p>
+            <div class="form-group">
+              <label>اختر المدرسة التي تريد ربط البيانات القديمة بها</label>
+              <select id="saMigrateTargetSchool"></select>
+            </div>
+            <button id="runLegacyMigrateBtn" type="button" class="btn btn-primary">🚀 ربط البيانات القديمة الآن</button>
+            <div id="saMigrateLog" style="margin-top:12px;"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ================== أ. لوحة تحكم مدير المدرسة ================== -->
       <div id="adminPanel" class="hidden">
         <div class="tabs">
           <button class="tab-btn active" data-admtab="overview">📊 الرئيسية والهوية</button>
@@ -105,7 +238,7 @@
                 <div id="settingsLogoPreview" class="school-logo-frame" style="width:62px; height:62px; font-size:30px;">🎓</div>
                 <div>
                   <div id="settingsNamePreview" style="font-size:18px; font-weight:800;">منصة المدرسة</div>
-                  <div style="font-size:12px; color:var(--muted);">يظهر في الشريط العلوي وشاشة الدخول ووصولات القبض</div>
+                  <div style="font-size:12px; color:var(--muted);">يظهر في الشريط العلوي ووصولات القبض</div>
                 </div>
               </div>
               <div class="row-actions">
@@ -241,7 +374,6 @@
             <div id="adminClassesList" class="profile-cards-grid"></div>
           </div>
 
-          <!-- أداة ترحيل الطلاب لنهاية السنة الدراسية -->
           <div class="card">
             <div class="card-title">🎓 ترحيل الطلاب لنهاية السنة الدراسية</div>
             <p style="font-size:13px; color:var(--muted); margin-bottom:14px;">
@@ -579,6 +711,23 @@
   </section>
 
   <!-- ================== النوافذ المنبثقة ================== -->
+
+  <!-- تعديل بيانات المدرسة (للمالك العام) -->
+  <div id="editSchoolModal" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="card-title">✏️ تعديل بيانات واشتراك المدرسة</div>
+      <form id="editSchoolForm" novalidate>
+        <input type="hidden" id="esSchoolId" />
+        <div class="form-group"><label>اسم المدرسة</label><input id="esSchoolName" /></div>
+        <div class="form-group"><label>تاريخ انتهاء الاشتراك</label><input id="esSubEnd" type="date" /></div>
+        <div class="form-group"><label>ملاحظات</label><input id="esSchoolNotes" placeholder="ملاحظات إدارية..." /></div>
+        <div class="grid-2">
+          <button id="saveEditSchoolBtn" type="submit" class="btn btn-primary">حفظ التعديلات</button>
+          <button type="button" id="closeEditSchoolBtn" class="btn btn-secondary">إلغاء</button>
+        </div>
+      </form>
+    </div>
+  </div>
 
   <!-- نافذة سجل الدفعات وحفظ وصل القبض كصورة -->
   <div id="paymentModal" class="modal-backdrop hidden">
