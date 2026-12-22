@@ -56,7 +56,6 @@
               <div class="school-brand-sub">المنصة التعليمية المتكاملة</div>
             </div>
           </div>
-          <button id="quickBrandEditBtn" class="icon-btn gold-pill hidden">🖼️ شعار واسم المدرسة</button>
         </div>
       </div>
 
@@ -80,7 +79,7 @@
     <main>
       <div id="globalAnnouncementsBox" class="announce-banner hidden"></div>
 
-      <!-- ================== أ. لوحة تحكم المدير (بدون خانة أولياء الأمور) ================== -->
+      <!-- ================== أ. لوحة تحكم المدير ================== -->
       <div id="adminPanel" class="hidden">
         <div class="tabs">
           <button class="tab-btn active" data-admtab="overview">📊 الرئيسية والهوية</button>
@@ -106,7 +105,7 @@
                 <div id="settingsLogoPreview" class="school-logo-frame" style="width:62px; height:62px; font-size:30px;">🎓</div>
                 <div>
                   <div id="settingsNamePreview" style="font-size:18px; font-weight:800;">منصة المدرسة</div>
-                  <div style="font-size:12px; color:var(--muted);">يظهر في الشريط العلوي وشاشة الدخول للجميع</div>
+                  <div style="font-size:12px; color:var(--muted);">يظهر في الشريط العلوي وشاشة الدخول ووصولات القبض</div>
                 </div>
               </div>
               <div class="row-actions">
@@ -157,7 +156,7 @@
               <span id="lastCleanupDisplay" class="post-time"></span>
             </div>
             <p style="font-size:13px; color:var(--muted); margin-bottom:14px;">
-              يحذف المحادثات والواجبات الأقدم من المدة المحددة فقط، بدون المساس بالطلاب والغيابات والدرجات والجداول.
+              يحذف المحادثات والواجبات الأقدم من المدة المحددة فقط، بدون المساس بالطلاب والغيابات والدرجات والجداول والدفعات.
             </p>
             <div class="grid-2">
               <div class="form-group">
@@ -177,11 +176,12 @@
           </div>
         </div>
 
-        <!-- المدير 2: المعلمون (أكثر من مادة + صف لكل مادة + بدون حقول إجبارية) -->
+        <!-- المدير 2: المعلمون -->
         <div id="admtab-teachers" class="hidden">
           <div class="card">
             <div class="card-title">➕ إضافة معلم جديد (جميع الحقول اختيارية ويمكن إكمالها لاحقاً)</div>
             <div id="addTeacherMsg" class="alert hidden"></div>
+            <div id="teacherWaActionBox" class="wa-creds-box hidden"></div>
             <form id="addTeacherForm" novalidate>
               <div class="grid-3">
                 <div class="form-group"><label>اسم المعلم</label><input id="tName" placeholder="الأستاذ حسن علي" /></div>
@@ -189,7 +189,7 @@
                 <div class="form-group"><label>كلمة المرور (6 أحرف فأكثر لتفعيل الدخول)</label><input id="tPass" placeholder="اتركه فارغاً للإكمال لاحقاً" /></div>
               </div>
               <div class="form-group">
-                <label>المواد والصفوف التي يدرّسها المعلم (يمكنك إضافة أكثر من مادة لصفوف مختلفة)</label>
+                <label>المواد والصفوف التي يدرّسها المعلم</label>
                 <div id="tAssignmentsList" class="dyn-list"></div>
                 <button id="addTeacherAssignBtn" type="button" class="btn btn-dashed">➕ إضافة مادة وصف للمعلم</button>
               </div>
@@ -208,7 +208,7 @@
           </div>
         </div>
 
-        <!-- المدير 3: الصفوف -->
+        <!-- المدير 3: الصفوف + أداة ترحيل الطلاب لنهاية السنة -->
         <div id="admtab-classes" class="hidden">
           <div class="card">
             <div class="card-title">➕ إنشاء صف / شعبة جديدة (اختياري الإكمال لاحقاً)</div>
@@ -229,6 +229,7 @@
               <button id="addClassBtn" type="submit" class="btn btn-primary">💾 حفظ الصف</button>
             </form>
           </div>
+
           <div class="card">
             <div class="card-title">
               <span>🏫 بطاقات الصفوف والشعب</span>
@@ -239,13 +240,40 @@
             </div>
             <div id="adminClassesList" class="profile-cards-grid"></div>
           </div>
+
+          <!-- أداة ترحيل الطلاب لنهاية السنة الدراسية -->
+          <div class="card">
+            <div class="card-title">🎓 ترحيل الطلاب لنهاية السنة الدراسية</div>
+            <p style="font-size:13px; color:var(--muted); margin-bottom:14px;">
+              انقل جميع طلاب صف كامل إلى الصف الأعلى دفعة واحدة بضغطة زر (مثلاً من الأول أ إلى الثاني أ).
+            </p>
+            <div class="grid-2">
+              <div class="form-group">
+                <label>من الصف الحالي</label>
+                <select id="promoteFromClass"></select>
+              </div>
+              <div class="form-group">
+                <label>إلى الصف الجديد</label>
+                <select id="promoteToClass"></select>
+              </div>
+            </div>
+            <div class="form-group">
+              <label class="checkbox-pill">
+                <input id="promoteResetFeesChk" type="checkbox" />
+                <span>تصفير المبلغ الواصل وسجل الدفعات للعام الدراسي الجديد (اختياري)</span>
+              </label>
+            </div>
+            <div id="promotePreviewInfo" class="alert alert-info hidden"></div>
+            <button id="runPromoteBtn" type="button" class="btn btn-primary">🚀 ترحيل جميع طلاب الصف الآن</button>
+          </div>
         </div>
 
-        <!-- المدير 4: الطلاب وولي الأمر (خانة واحدة شاملة بدون حقول إجبارية) -->
+        <!-- المدير 4: الطلاب وولي الأمر والأقساط -->
         <div id="admtab-students" class="hidden">
           <div class="card">
             <div class="card-title">➕ إضافة طالب مع كامل بيانات وحساب ولي الأمر</div>
             <div id="addStudentMsg" class="alert hidden"></div>
+            <div id="studentWaActionBox" class="wa-creds-box hidden"></div>
             <form id="addStudentForm" novalidate>
               <div class="grid-2">
                 <div class="form-group"><label>اسم الطالب</label><input id="sName" placeholder="علي محمد حسين" /></div>
@@ -279,7 +307,12 @@
             <div class="card-title">
               <span>👨‍🎓 بطاقات الطلاب وأولياء الأمور <span id="adminClassStudentsCount" class="pcard-badge" style="margin-right:6px;">0 طالب</span></span>
               <div class="row-actions">
-                <button id="syncPhonesBtn" type="button" class="btn btn-wa btn-sm">📲 مزامنة أرقام واتساب</button>
+                <button id="syncPhonesBtn" type="button" class="btn btn-wa btn-sm">📲 مزامنة واتساب</button>
+                <select id="filterStudentsDebt" style="width:auto; padding:6px 12px;">
+                  <option value="ALL">كل الأقساط</option>
+                  <option value="DEBT">💰 ذوو المتبقي فقط</option>
+                  <option value="PAID">✅ المسدّدون بالكامل</option>
+                </select>
                 <select id="filterStudentsClass" style="width:auto; padding:6px 12px;"></select>
               </div>
             </div>
@@ -308,7 +341,7 @@
         </div>
       </div>
 
-      <!-- ================== ب. واجهة الصف (المعلم / ولي الأمر / معاينة المدير) ================== -->
+      <!-- ================== ب. واجهة الصف ================== -->
       <div id="classView" class="hidden">
         <div id="classBar" class="chip-bar"></div>
 
@@ -331,10 +364,10 @@
           <button class="tab-btn" data-tab="attendance"><span class="t-ico">📋</span><span>الغيابات</span></button>
           <button class="tab-btn" data-tab="grades"><span class="t-ico">📊</span><span>الدرجات</span></button>
           <button class="tab-btn" data-tab="schedule"><span class="t-ico">📅</span><span>الجدول</span></button>
-          <button class="tab-btn" data-tab="chats"><span class="t-ico">💬</span><span>المحادثات</span></button>
+          <button class="tab-btn" data-tab="chats"><span class="t-ico">💬</span><span>المحادثات <span id="chatsUnreadBadge" class="tab-badge danger-badge hidden">0</span></span></button>
         </div>
 
-        <!-- تبويب 1: مجتمع الصف + بحث -->
+        <!-- تبويب 1: مجتمع الصف -->
         <div id="tab-community">
           <div id="teacherPostBox" class="card hidden">
             <div class="card-title">✍️ نشر واجب بيتي أو تبليغ جديد</div>
@@ -374,7 +407,7 @@
           <div id="postsList"></div>
         </div>
 
-        <!-- تبويب 2: دليل طلاب الصف للمعلم + بحث + واتساب -->
+        <!-- تبويب 2: دليل طلاب الصف للمعلم -->
         <div id="tab-students" class="hidden">
           <div class="card">
             <div class="card-title">
@@ -388,7 +421,7 @@
           </div>
         </div>
 
-        <!-- تبويب 3: الغيابات + خانة السجل المسجل بالأسفل مع التعديل والبحث -->
+        <!-- تبويب 3: الغيابات -->
         <div id="tab-attendance" class="hidden">
           <div id="teacherAttendanceBox" class="hidden">
             <div class="card">
@@ -403,7 +436,6 @@
               <button id="saveAttBtn" class="btn btn-primary" style="margin-top:12px;">💾 حفظ سجل الغيابات</button>
             </div>
 
-            <!-- الخانة السفلية المطلوبة: اسم الطالب وبصفها حالته وإمكانية التعديل -->
             <div id="savedAttendanceLogCard" class="card">
               <div class="card-title">
                 <span>📌 سجل الغيابات المسجّل — <span id="attLogDateLabel" style="color:var(--primary);"></span></span>
@@ -418,7 +450,7 @@
           <div id="parentAttendanceBox" class="hidden"></div>
         </div>
 
-        <!-- تبويب 4: الدرجات الديناميكية الحرة + الأوسمة + البحث -->
+        <!-- تبويب 4: الدرجات والأوسمة -->
         <div id="tab-grades" class="hidden">
           <div id="teacherGradesBox" class="hidden">
             <div class="card">
@@ -492,7 +524,7 @@
           </div>
         </div>
 
-        <!-- تبويب 5: الجداول (زر + لإضافة جدول بعنوان ووصف وصورة مع التعديل والحذف والبحث) -->
+        <!-- تبويب 5: الجداول -->
         <div id="tab-schedule" class="hidden">
           <div class="card">
             <div class="card-title">
@@ -507,7 +539,7 @@
           <div id="parentStudentCardsSection"></div>
         </div>
 
-        <!-- تبويب 6: المحادثات + بحث -->
+        <!-- تبويب 6: المحادثات -->
         <div id="tab-chats" class="hidden">
           <div class="card">
             <div class="card-title">💬 المحادثات الخاصة</div>
@@ -548,37 +580,39 @@
 
   <!-- ================== النوافذ المنبثقة ================== -->
 
-  <!-- تعديل شعار واسم المدرسة السريع -->
-  <div id="brandModal" class="modal-backdrop hidden">
+  <!-- نافذة سجل الدفعات وحفظ وصل القبض كصورة -->
+  <div id="paymentModal" class="modal-backdrop hidden">
     <div class="modal-box">
-      <div class="card-title">🖼️ تعديل شعار واسم المدرسة</div>
-      <div class="logo-studio-box" style="margin-bottom:14px;">
-        <div class="logo-studio-preview">
-          <div id="modalLogoPreview" class="school-logo-frame" style="width:58px; height:58px; font-size:28px;">🎓</div>
-          <div>
-            <div id="modalNamePreview" style="font-size:17px; font-weight:800;">منصة المدرسة</div>
-            <div style="font-size:11.5px; color:var(--muted);">الشكل الظاهر في الشريط العلوي</div>
-          </div>
-        </div>
+      <div class="card-title">
+        <span>💵 سجل الدفعات ووصل القبض</span>
+        <button type="button" id="closePaymentModalBtn" class="btn btn-secondary btn-sm">✕ إغلاق</button>
       </div>
-      <div class="row-actions" style="margin-bottom:14px;">
-        <label class="logo-upload-btn" for="modalLogoFileInput" style="flex:1; justify-content:center;">
-          📤 اختيار صورة الشعار
-          <input id="modalLogoFileInput" type="file" accept="image/*" class="hidden" />
-        </label>
-        <button id="modalRemoveLogoBtn" type="button" class="btn btn-danger btn-sm hidden">🗑️ حذف الشعار</button>
-      </div>
-      <form id="brandModalForm" novalidate>
-        <div class="form-group"><label>اسم المدرسة</label><input id="modalSchoolNameInput" type="text" placeholder="مثال: مدرسة النور الابتدائية" /></div>
+      <div id="payModalStudentTitle" class="alert alert-info" style="margin-bottom:12px;"></div>
+      <div id="paySummaryGrid" class="grid-3" style="margin-bottom:14px;"></div>
+
+      <form id="addPaymentForm" novalidate style="padding:14px; background:var(--bg-field); border:1px solid var(--border); border-radius:15px; margin-bottom:14px;">
+        <input type="hidden" id="payStudentId" />
+        <div style="font-size:14px; font-weight:800; margin-bottom:10px; color:var(--primary);">➕ تسجيل دفعة جديدة</div>
         <div class="grid-2">
-          <button id="saveBrandModalBtn" type="submit" class="btn btn-primary">💾 حفظ</button>
-          <button type="button" id="closeBrandModalBtn" class="btn btn-secondary">إغلاق</button>
+          <div class="form-group"><label>المبلغ المستلم</label><input id="payAmountInput" type="number" min="1" placeholder="مثال: 100000" /></div>
+          <div class="form-group"><label>تاريخ الدفعة</label><input id="payDateInput" type="date" /></div>
+        </div>
+        <div class="grid-2">
+          <div class="form-group"><label>اسم المستلم / المحاسب</label><input id="payReceiverInput" type="text" placeholder="الإدارة" /></div>
+          <div class="form-group"><label>ملاحظة (اختياري)</label><input id="payNoteInput" type="text" placeholder="الدفعة الأولى..." /></div>
+        </div>
+        <div class="grid-2">
+          <button id="savePaymentBtn" type="submit" class="btn btn-primary">💾 تسجيل الدفعة</button>
+          <button id="saveOverallReceiptBtn" type="button" class="btn btn-outline">🖼️ حفظ وصل ملخص كصورة</button>
         </div>
       </form>
+
+      <div style="font-size:14px; font-weight:800; margin-bottom:8px;">📜 سجل الدفعات السابقة</div>
+      <div id="paymentsHistoryList"></div>
     </div>
   </div>
 
-  <!-- تعديل بيانات الطالب وولي الأمر والأقساط (مع إمكانية إكمال حساب ولي الأمر لاحقاً) -->
+  <!-- تعديل بيانات الطالب وولي الأمر والأقساط -->
   <div id="editStudentModal" class="modal-backdrop hidden">
     <div class="modal-box">
       <div class="card-title">✏️ تعديل / إكمال بيانات الطالب وولي الأمر</div>
@@ -612,7 +646,7 @@
     </div>
   </div>
 
-  <!-- تعديل بيانات المعلم + مواده وصفوفه المتعددة -->
+  <!-- تعديل بيانات المعلم -->
   <div id="editTeacherModal" class="modal-backdrop hidden">
     <div class="modal-box">
       <div class="card-title">✏️ تعديل / إكمال بيانات المعلم</div>
@@ -659,7 +693,7 @@
     </div>
   </div>
 
-  <!-- تعديل غياب طالب في حالة الخطأ -->
+  <!-- تعديل غياب طالب -->
   <div id="editAttModal" class="modal-backdrop hidden">
     <div class="modal-box">
       <div class="card-title">✏️ تعديل حالة الغياب</div>
@@ -687,7 +721,7 @@
     </div>
   </div>
 
-  <!-- إضافة / تعديل جدول (يفتح عند الضغط على علامة +) -->
+  <!-- إضافة / تعديل جدول -->
   <div id="scheduleModal" class="modal-backdrop hidden">
     <div class="modal-box">
       <div id="scheduleModalTitle" class="card-title">➕ إضافة جدول جديد</div>
